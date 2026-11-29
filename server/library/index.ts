@@ -73,7 +73,7 @@ export class ProjectLibrary {
    */
   async publishChecked(answer: string, scope: RunLibraryScope, log: RunReadLog, visualText = '') {
     try {
-      for (const e of scope.entries) if (log.consulted.has(e.folderId)) await this.registry.external.verify(e.folderId, e.stateId);
+      for (const e of scope.entries) if (log.consulted.has(e.folderId)) await this.registry.external.verify(e.folderId, e.stateId, log.sharedPaths.get(e.folderId));
     }
     catch { log.purge(); return { allowed: false, text: 'Ответ не опубликован. Проверьте подключение и актуальность внешней библиотеки.' }; }
     return this.publish(answer, scope, log, visualText);

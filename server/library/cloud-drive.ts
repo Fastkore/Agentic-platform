@@ -3,14 +3,21 @@ import { pathProblem } from '../../shared/library.js';
 import { BridgeError } from '../store.js';
 
 export const providers = {
-  google: { authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token', scope: 'https://www.googleapis.com/auth/drive.readonly' },
-  dropbox: { authorize: 'https://www.dropbox.com/oauth2/authorize', token: 'https://api.dropboxapi.com/oauth2/token', scope: 'files.metadata.read files.content.read' },
-  yandex: { authorize: 'https://oauth.yandex.ru/authorize', token: 'https://oauth.yandex.ru/token', scope: 'cloud_api:disk.read' },
+  google: { authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token', scope: 'https://www.googleapis.com/auth/drive' },
+  dropbox: { authorize: 'https://www.dropbox.com/oauth2/authorize', token: 'https://api.dropboxapi.com/oauth2/token', scope: 'files.metadata.read files.content.read sharing.read sharing.write' },
+  yandex: { authorize: 'https://oauth.yandex.ru/authorize', token: 'https://oauth.yandex.ru/token', scope: 'cloud_api:disk.read cloud_api:disk.write' },
 };
 export interface DriveEntry { id: string; name: string; dir: boolean; revision: string; size?: number; link?: string; exportMime?: string; identity?: string }
 interface GooglePage {
   nextPageToken?: string; incompleteSearch?: boolean;
   files: { id: string; name: string; mimeType: string; size?: string; version: string; capabilities?: { canDownload?: boolean } }[];
+}
+const incompatible = () => new BridgeError('Диск не подтвердил публичный доступ только на просмотр для этого файла. Проверьте настройки ссылки.', 409);
+interface GoogleShareFile { id: string; trashed: boolean; mimeType: string; webViewLink?: string }
+interface GooglePermission { type: string; role: string }
+interface DropboxLink {
+  '.tag': string; id?: string; url: string; expires?: string;
+  link_permissions?: { effective_audience?: { '.tag': string }; link_access_level?: { '.tag': string }; require_password?: boolean };
 }
 interface DropboxPage {
   cursor: string; has_more: boolean;
@@ -134,6 +141,101 @@ export class CloudDrive {
         cursor = offset + entries.length < page._embedded.total ? String(offset + entries.length) : '';
       }
     } while (cursor);
+  }
+  async shareFile(file: DriveEntry, authorize: () => void) {
+    if (file.dir || !file.id) throw invalid();
+    let url: string | undefined;
+    try {
+      if (this.provider === 'google') url = await this.shareGoogle(file, authorize);
+      if (this.provider === 'dropbox') url = await this.shareDropbox(file, authorize);
+      if (this.provider === 'yandex') url = await this.shareYandex(file, authorize);
+    } catch (error) {
+      if (error instanceof BridgeError && error.statusCode === 403) throw new BridgeError(
+        'Проверьте право делиться файлом и правила диска. Для старого подключения повторите вход с правами публикации и привяжите исходную папку.', 403);
+      throw error;
+    }
+    if (typeof url !== 'string' || !URL.canParse(url) || new URL(url).protocol !== 'https:') throw invalid();
+    return url;
+  }
+  private async json<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
+    const response = await this.request(url, { method, headers: { ...this.headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return await response.json() as T;
+  }
+  private async shareGoogle(file: DriveEntry, authorize: () => void) {
+    const base = this.google(file.id);
+    const metaUrl = base + '?supportsAllDrives=true&fields=id,mimeType,trashed,webViewLink';
+    const meta = await this.json<GoogleShareFile>(metaUrl);
+    if (meta.id !== file.id || meta.trashed || !meta.mimeType || /\.(folder|shortcut)$/.test(meta.mimeType)) throw invalid();
+    const params = new URLSearchParams({ supportsAllDrives: 'true', fields: 'nextPageToken,permissions(type,role)', pageSize: '100' });
+    let shared = false;
+    const pages = new Set<string>();
+    do {
+      const cursor = params.get('pageToken') ?? '';
+      if (pages.has(cursor) || pages.size >= 10000) throw invalid();
+      pages.add(cursor);
+      const page = await this.json<{ permissions: GooglePermission[]; nextPageToken?: string }>(base + '/permissions?' + params);
+      if (!Array.isArray(page.permissions)) throw invalid();
+      for (const perm of page.permissions) {
+        if (perm.type !== 'anyone') continue;
+        if (perm.role !== 'reader') throw incompatible();
+        shared = true;
+      }
+      if (!page.nextPageToken) break;
+      params.set('pageToken', page.nextPageToken);
+    } while (true);
+    if (!shared) {
+      authorize();
+      const perm = await this.json<GooglePermission>(base + '/permissions?supportsAllDrives=true&fields=type,role', 'POST',
+        { type: 'anyone', role: 'reader', allowFileDiscovery: false });
+      if (perm.type !== 'anyone' || perm.role !== 'reader') throw incompatible();
+    }
+    // Re-read after sharing: Google may add a resource key to the view URL.
+    return shared ? meta.webViewLink : (await this.json<GoogleShareFile>(metaUrl)).webViewLink;
+  }
+  private async shareDropbox(file: DriveEntry, authorize: () => void) {
+    const api = 'https://api.dropboxapi.com/2/sharing/';
+    const list = async () => {
+      const page = await this.json<{ links: DropboxLink[] }>(api + 'list_shared_links', 'POST', { path: file.id, direct_only: true });
+      if (!Array.isArray(page.links)) throw invalid();
+      return page.links;
+    };
+    const viewer = (link: DropboxLink) => link['.tag'] === 'file' && link.id === file.id
+      && link.link_permissions?.effective_audience?.['.tag'] === 'public'
+      && link.link_permissions?.link_access_level?.['.tag'] === 'viewer'
+      && !link.link_permissions?.require_password && (!link.expires || Date.parse(link.expires) > Date.now());
+    let link = (await list()).find(viewer);
+    if (!link) {
+      try {
+        authorize();
+        link = await this.json<DropboxLink>(api + 'create_shared_link_with_settings', 'POST',
+          { path: file.id, settings: { audience: 'public', access: 'viewer' } });
+      } catch (error) {
+        // A concurrent creation or a lost response may already have produced the link.
+        link = (await list()).find(viewer);
+        if (!link) throw error;
+      }
+    }
+    if (!viewer(link)) throw incompatible();
+    return link.url;
+  }
+  private async shareYandex(file: DriveEntry, authorize: () => void) {
+    const path = new URLSearchParams({ path: file.id, allow_address_access: 'true' });
+    const metaUrl = disk + '?' + new URLSearchParams({ path: file.id, fields: 'type,resource_id,public_url' });
+    const metadata = async () => {
+      const row = await this.json<{ type: string; resource_id: string; public_url?: string }>(metaUrl);
+      if (!file.identity || row.resource_id !== file.identity || row.type !== 'file') throw invalid();
+      return row;
+    };
+    let row = await metadata();
+    if (!row.public_url) {
+      authorize();
+      await this.json(disk + '/publish?' + path, 'PUT', { public_settings: { accesses: [{ macros: ['all'], rights: ['read'] }] } });
+      row = await metadata();
+    }
+    const settings = await this.json<{ accesses?: { macros?: string[]; rights?: string[] }[] }>('https://cloud-api.yandex.net/v1/disk/public/resources/public-settings?' + path);
+    const everyone = settings.accesses?.filter(a => a.macros?.includes('all'));
+    if (!everyone?.length || !everyone.every(a => a.rights?.length === 1 && ['read', 'read_without_download'].includes(a.rights[0]))) throw incompatible();
+    return row.public_url;
   }
   async download(file: DriveEntry, limit: number) {
     let res: Response;

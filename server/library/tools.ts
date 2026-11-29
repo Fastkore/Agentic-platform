@@ -19,7 +19,14 @@ const definitions: CodexToolDefinition[] = [
     inputSchema: { type: 'object', additionalProperties: false, required: ['folder'], properties: { folder: folderArg, path: { type: 'string', maxLength: 1024 }, fileId: { type: 'string', maxLength: 100 },
       startLine: { type: 'integer', minimum: 1 }, lineCount: { type: 'integer', minimum: 1, maximum: toolLimits.readLines } } } },
 ];
-export const libraryToolNames = new Set(definitions.map(d => d.name));
+const shareTool: CodexToolDefinition = {
+  type: 'function', name: 'library_share_file',
+  description: 'По запросу сотрудника создай или получи публичную ссылку на просмотр одного найденного файла Dropbox, Яндекс Диска или Google Диска. Получатель сможет открыть файл без доступа к папке. Используй folderId и fileId из library_search.',
+  inputSchema: { type: 'object', additionalProperties: false, required: ['folder', 'fileId'], properties: {
+    folder: folderArg, fileId: { type: 'string', maxLength: 100 },
+  } },
+};
+export const libraryToolNames = new Set([...definitions, shareTool].map(d => d.name));
 
 export interface LibraryToolContext {
   registry: LibraryRegistry; policy: LibraryPolicy; reader: LibraryReader; runId: string; userId: string; scope: RunLibraryScope;
@@ -30,6 +37,7 @@ export interface LibraryToolContext {
 export class RunReadLog {
   calls = 0;
   bytes = 0;
+  readonly sharedPaths = new Map<string, Set<string>>();
   readonly consulted = new Set<string>();
   private excerpts: string[] = [];
   constructor(readonly runId: string) {}
@@ -39,10 +47,11 @@ export class RunReadLog {
     const copy = new RunReadLog(this.runId);
     copy.calls = this.calls;
     for (const id of this.consulted) copy.consulted.add(id);
+    for (const [id, paths] of this.sharedPaths) copy.sharedPaths.set(id, new Set(paths));
     for (const excerpt of this.excerpts) copy.record(excerpt);
     return copy;
   }
-  purge() { this.excerpts.length = 0; this.consulted.clear(); }
+  purge() { this.excerpts.length = 0; this.consulted.clear(); this.sharedPaths.clear(); }
 }
 
 export function withLibrary(other: CodexTools | undefined, ctx: LibraryToolContext, log: RunReadLog): CodexTools {
@@ -74,8 +83,11 @@ export function withLibrary(other: CodexTools | undefined, ctx: LibraryToolConte
   };
   const basis = (found: ScopeEntry, path: string, line?: number, end?: number, section?: string) =>
     ({ folder: found.name, path, lines: line ? (end && end !== line ? `${line}-${end}` : String(line)) : undefined, section });
+  const canShare = (e: ScopeEntry) => e.outputPolicy === 'excerpts_allowed' && e.classification === 'shared'
+    && registry.external.allowsPublicFileLinks(e.folderId) && policy.stillAllowed(scope, e);
+  const sharingAvailable = scope.entries.every(e => e.classification === 'shared') && scope.entries.some(canShare);
   return {
-    definitions: [...(other?.definitions ?? []), ...definitions],
+    definitions: [...(other?.definitions ?? []), ...definitions, ...(sharingAvailable ? [shareTool] : [])],
     async call(name, args, signal) {
       if (!libraryToolNames.has(name)) return other ? other.call(name, args, signal) : fail('Инструмент недоступен.');
       try {
@@ -88,6 +100,7 @@ export function withLibrary(other: CodexTools | undefined, ctx: LibraryToolConte
           return respond({ folders: scope.entries.filter(e => policy.stillAllowed(scope, e)).map(e => {
             const state = registry.stateRow(e.stateId);
             return { folder: e.folderId, name: e.name, description: e.description || undefined, kind: e.profile === 'code' ? 'исходники' : 'документы',
+              publicFileLinks: sharingAvailable && canShare(e) || undefined,
               files: e.paths?.length ?? state?.total_files, indexed: state?.indexed_files, withoutSearch: state ? state.unsupported_files + state.extraction_errors : undefined,
               partialCoverage: state?.coverage_accepted_by || state?.extraction_errors ? 'Часть файлов не обработана: поиск по ним невозможен, учитывай это в выводах' : undefined,
               access: e.paths ? 'Доступна часть файлов папки' : undefined,
@@ -132,6 +145,24 @@ export function withLibrary(other: CodexTools | undefined, ctx: LibraryToolConte
         const found = entry(input.folder);
         const file = typeof input.fileId === 'string' ? registry.file(found.stateId, input.fileId) : typeof input.path === 'string' ? reader.fileByPath(found.stateId, input.path) : undefined;
         if (!file || (found.paths && !found.paths.includes(file.path))) return fail('Файл не найден в папке. Используй library_tree или library_search.');
+        if (name === shareTool.name) {
+          const check = () => {
+            ctx.authorize(); signal.throwIfAborted();
+            if (!sharingAvailable || !canShare(found) || input.fileId !== file.file_id) {
+              throw new BridgeError('Публикация этого файла недоступна в текущем задании.', 403);
+            }
+          };
+          check();
+          const url = await registry.external.shareFile(found.folderId, found.stateId, file.path, signal, check);
+          registry.recordAudit({ actorId: ctx.userId, action: 'library.tool.share', targetId: file.file_id,
+            details: { runId: ctx.runId, objectIds: { folderId: found.folderId } } });
+          check();
+          log.consulted.add(found.folderId);
+          const paths = log.sharedPaths.get(found.folderId) ?? new Set<string>();
+          paths.add(file.path);
+          log.sharedPaths.set(found.folderId, paths);
+          return respond({ url, path: file.path, access: 'anyone_with_link', role: 'viewer' });
+        }
         await registry.external.verify(found.folderId, found.stateId);
         const lineCount = typeof input.lineCount === 'number' ? input.lineCount : toolLimits.readLines;
         const result = await reader.readLines(found.stateId, file.file_id, typeof input.startLine === 'number' ? input.startLine : 1, lineCount, signal);

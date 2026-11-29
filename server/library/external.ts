@@ -6,7 +6,7 @@ import { CloudDrive, entryPath, type DriveEntry } from './cloud-drive.js';
 import { DriveAuth } from './drive-auth.js';
 import type { FolderRow, LibraryRegistry, StateFileRow } from './registry.js';
 
-interface Source { provider: ExternalProvider; remote_id: string; identity: string; account_id: string; name: string; checked_at: string | null; error: string | null; lease_until: number | null }
+interface Source { public_file_links: number; provider: ExternalProvider; remote_id: string; identity: string; account_id: string; name: string; checked_at: string | null; error: string | null; lease_until: number | null }
 type ExternalFile = DriveEntry & { path: string };
 type Prepared = Omit<StateFileRow, 'content' | 'state_id'>;
 const changed = () => new BridgeError('Папка на диске изменилась. Дождитесь синхронизации и повторите запрос.', 409);
@@ -37,14 +37,20 @@ export class ExternalLibraries {
   }
   private get db() { return this.registry.db; }
   has(id: string) { return !!this.db.prepare('SELECT 1 FROM external_sources WHERE folder_id=?').get(id); }
+  setPublicFileLinks(id: string, enabled: boolean) {
+    if (!this.db.prepare('UPDATE external_sources SET public_file_links=? WHERE folder_id=?').run(Number(enabled), id).changes) {
+      throw new BridgeError('Публичные ссылки доступны для внешних дисков.');
+    }
+  }
+  allowsPublicFileLinks(id: string) { return !!this.source(id)?.public_file_links; }
   private source(id: string) { return this.db.prepare('SELECT * FROM external_sources WHERE folder_id=?').get(id) as Source | undefined; }
   summary(id: string): ExternalSummary | undefined {
-    const row = this.db.prepare(`SELECT e.provider,e.name,e.checked_at,e.error,e.lease_until,a.name AS accountName
+    const row = this.db.prepare(`SELECT e.public_file_links,e.provider,e.name,e.checked_at,e.error,e.lease_until,a.name AS accountName
       FROM external_sources e JOIN drive_accounts a ON a.id=e.account_id WHERE e.folder_id=?`).get(id) as
-      (Pick<Source, 'provider' | 'name' | 'checked_at' | 'error' | 'lease_until'> & { accountName: string }) | undefined;
+      (Pick<Source, 'public_file_links' | 'provider' | 'name' | 'checked_at' | 'error' | 'lease_until'> & { accountName: string }) | undefined;
     if (!row) return;
     const preparing = this.db.prepare("SELECT total_files FROM states WHERE folder_id=? AND status='preparing'").get(id) as { total_files: number } | undefined;
-    return { provider: row.provider, folder: row.name, accountName: row.accountName, checkedAt: row.checked_at ?? undefined, error: row.error ?? undefined,
+    return { publicFileLinks: !!row.public_file_links, provider: row.provider, folder: row.name, accountName: row.accountName, checkedAt: row.checked_at ?? undefined, error: row.error ?? undefined,
       preparingFiles: preparing?.total_files, syncing: this.running.has(id) || (row.lease_until ?? 0) > Date.now() || !!preparing };
   }
   private connectedSources(provider: ExternalProvider) {
@@ -82,6 +88,9 @@ export class ExternalLibraries {
     this.opening.set(id, task);
     return task;
   }
+  private fingerprint(files: ExternalFile[]) {
+    return createHash('sha256').update(JSON.stringify(files.map(f => [f.path, f.id, f.identity, f.revision, f.size]))).digest('hex');
+  }
   private async inventory(drive: CloudDrive, source: Source, folder: FolderRow) {
     if (await drive.folderIdentity(source.remote_id) !== source.identity) throw changed();
     const pending = [{ id: source.remote_id, prefix: '' }], visited = new Set<string>(), paths = new Set<string>();
@@ -103,8 +112,7 @@ export class ExternalLibraries {
       }
     }
     files.sort((a,b) => a.path < b.path ? -1 : 1);
-    const signature = createHash('sha256').update(JSON.stringify(files.map(f => [f.path, f.id, f.identity, f.revision, f.size]))).digest('hex');
-    return { signature, files };
+    return { signature: this.fingerprint(files), files };
   }
   private checkActive(id: string) {
     if (this.stopped || !this.has(id)) throw new BridgeError('Подключение закрыто.', 409);
@@ -113,16 +121,46 @@ export class ExternalLibraries {
     return this.db.prepare('SELECT drive_signature FROM states WHERE id=?').get(state)?.drive_signature;
   }
   /** Validate the live folder before disclosing cached names, excerpts, original bytes or an agent answer. */
-  async verify(id: string, state: string) {
+  async verify(id: string, state: string, sharedPaths?: ReadonlySet<string>) {
     const source = this.source(id);
     if (!source) return;
     const folder = this.registry.folderRow(id)!;
     const drive = await this.drive(id, source);
     const inventory = await this.inventory(drive, source, folder);
-    if (!this.has(id) || inventory.signature !== this.signature(state)) {
-      this.schedule(id);
-      throw changed();
+    const expected = this.signature(state);
+    if (this.has(id) && inventory.signature === expected) return;
+    // Some drives bump the revision when permissions change. For the final answer, accept
+    // such a bump only on a file this run shared and only after verifying its exact bytes.
+    if (sharedPaths?.size && this.has(id)) {
+      const stored = this.db.prepare(`SELECT e.remote_id,e.revision,f.sha256,f.size FROM external_files e JOIN state_files f
+        ON f.state_id=e.state_id AND f.path=e.path WHERE e.state_id=? AND e.path=?`);
+      for (const file of inventory.files) {
+        if (!sharedPaths.has(file.path)) continue;
+        const old = stored.get(state, file.path);
+        if (!old || old.remote_id !== (file.identity ?? file.id) || old.revision === file.revision) continue;
+        const bytes = await drive.download(file, Number(old.size));
+        if (createHash('sha256').update(bytes).digest('hex') === old.sha256) file.revision = String(old.revision);
+      }
+      if (this.has(id) && this.fingerprint(inventory.files) === expected) return;
     }
+    this.schedule(id);
+    throw changed();
+  }
+  async shareFile(id: string, state: string, path: string, signal: AbortSignal, authorize: () => void) {
+    const source = this.source(id);
+    if (!source?.public_file_links) throw new BridgeError('Публикация файлов отключена в настройках библиотеки.', 403);
+    const drive = await this.auth.openAccount(source.provider, source.account_id, AbortSignal.any([signal, this.signal(id)]));
+    const inventory = await this.inventory(drive, source, this.registry.folderRow(id)!);
+    const file = inventory.files.find(item => item.path === path);
+    if (!file || inventory.signature !== this.signature(state)) { this.schedule(id); throw changed(); }
+    const check = () => {
+      signal.throwIfAborted();
+      authorize();
+      const current = this.source(id);
+      if (!current?.public_file_links || current.account_id !== source.account_id || current.remote_id !== source.remote_id) throw changed();
+    };
+    check();
+    return drive.shareFile(file, check);
   }
   link(state: string, path: string) {
     return this.db.prepare('SELECT link FROM external_files WHERE state_id=? AND path=?').get(state,path)?.link as string | undefined;

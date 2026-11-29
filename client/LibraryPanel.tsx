@@ -19,13 +19,13 @@ import './library.css';
 export const profileLabels: Record<LibraryProfile, string> = { documents: 'Документы', code: 'Исходники' };
 export const outputModes: Record<OutputPolicy, string> = { explanation_only: 'Только объяснение', excerpts_allowed: 'Короткие цитаты' };
 const options = (record: Record<string, string>) => Object.entries(record).map(([value, label]) => ({ value, label }));
-export type FolderDraft = Pick<LibraryFolderSummary, 'name' | 'description' | 'profile' | 'outputPolicy' | 'active'>;
+export type FolderDraft = Pick<LibraryFolderSummary, 'name' | 'description' | 'profile' | 'outputPolicy' | 'active'> & { publicFileLinks?: boolean };
 export const emptyFolderDraft: FolderDraft = { name: '', description: '', profile: 'documents', active: true, outputPolicy: 'explanation_only' };
 const statusLabel = (active: boolean) => active ? 'Активна' : 'Неактивна';
 
 /** Folder settings form shared by creation and editing. */
-export function FolderForm({ draft, setDraft, isAdmin, disabled, compact = false }: {
-  draft: FolderDraft; setDraft: (draft: FolderDraft) => void; isAdmin: boolean; disabled?: boolean; compact?: boolean;
+export function FolderForm({ draft, setDraft, isAdmin, disabled, cloud = false, compact = false }: {
+  draft: FolderDraft; setDraft: (draft: FolderDraft) => void; isAdmin: boolean; disabled?: boolean; cloud?: boolean; compact?: boolean;
 }) {
   const name = <input id="library-name" type="text" required maxLength={120} value={draft.name} disabled={disabled} autoFocus={compact}
     onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder="Например, Договоры" />;
@@ -44,6 +44,11 @@ export function FolderForm({ draft, setDraft, isAdmin, disabled, compact = false
       onChange={value => setDraft({ ...draft, profile: value as LibraryProfile })} /></div>
     <div><label htmlFor="library-output">Выдача агентом</label><Select id="library-output" className="settings-select" value={draft.outputPolicy} options={options(outputModes)} disabled={disabled}
       onChange={value => setDraft({ ...draft, outputPolicy: value as OutputPolicy })} /></div>
+    {isAdmin && cloud && <div className="library-wide"><label htmlFor="library-public-links">Публичные ссылки на файлы</label>
+      <Select id="library-public-links" className="settings-select" disabled={disabled} value={draft.publicFileLinks ? 'on' : 'off'}
+        options={[{ value: 'off', label: 'Выключены' }, { value: 'on', label: 'Разрешить агентам создавать ссылки на просмотр' }]}
+        onChange={value => setDraft({ ...draft, publicFileLinks: value === 'on' })} />
+      <small>В режиме «Короткие цитаты» по запросу сотрудника агент может открыть отдельный файл всем, у кого есть ссылка.</small></div>}
     {isAdmin && !compact && <div className="library-active-field"><span>Доступ</span>{activeStatus}</div>}
     <div className="library-wide"><label htmlFor="library-description">Назначение</label><input id="library-description" maxLength={2000} value={draft.description} disabled={disabled}
       onChange={e => setDraft({ ...draft, description: e.target.value })} placeholder="Что здесь лежит и для каких вопросов" /></div>
@@ -147,7 +152,7 @@ export function CreateLibraryForm({ kind, request, pending, submit, cancel, proj
         : <SettingsSpinner inline label="Проверяем хранилище…" />}
     </fieldset>
     {showDetails && <>
-      <FolderForm draft={draft} setDraft={setDraft} isAdmin disabled={pending} compact={kind === 'external'} />
+      <FolderForm draft={draft} setDraft={setDraft} isAdmin disabled={pending} cloud={kind === 'external'} compact={kind === 'external'} />
     </>}
     {showDetails && project && <p className="help">Библиотека подключится к этому проекту. Доступ агентам можно назначить на вкладке прав.</p>}
     {kind === 'external' && selection && error && <p className="inline-error" role="alert">{error}</p>}
@@ -227,6 +232,7 @@ export function LibraryPanel({ request, isAdmin, initialAccountsProvider }: { re
   const folder = folders?.find(f => f.id === selected);
   const currentDraft: FolderDraft | undefined = folder && {
     name: folder.name, description: folder.description, profile: folder.profile, outputPolicy: folder.outputPolicy, active: folder.active,
+    publicFileLinks: isAdmin ? folder.external?.publicFileLinks : undefined,
   };
   const editDraft = editing?.draft ?? currentDraft;
   const includes = (name: string, query: string) => name.toLocaleLowerCase('ru').includes(query.trim().toLocaleLowerCase('ru'));
@@ -271,7 +277,7 @@ export function LibraryPanel({ request, isAdmin, initialAccountsProvider }: { re
           setEditing(undefined);
         }, 'Настройки сохранены.');
       }}>
-        <FolderForm draft={editDraft} isAdmin={isAdmin} disabled={pending}
+        <FolderForm cloud={!!folder.external} draft={editDraft} isAdmin={isAdmin} disabled={pending}
           setDraft={next => setEditing({ draft: next, revision: editing?.revision ?? folder.revision })} />
         {folder.classification === 'restricted' && editDraft.active && <p className="help">Для этой папки также действуют правила закрытого анализа.</p>}
         <div className="settings-actions">

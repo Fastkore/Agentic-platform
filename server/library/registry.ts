@@ -51,7 +51,7 @@ const upgradedDocuments = ['xlsx', 'docx'];
 const upToDate = `(c.processor >= (CASE WHEN ${upgradedDocuments.map(e => `lower(f.path) LIKE '%.${e}'`).join(' OR ')} THEN 2 ELSE 1 END)
   AND NOT (c.state='unsupported_encoding' AND c.processor < 2))`;
 
-const schemaVersion = 5;
+const schemaVersion = 6;
 const migrations: Record<number, string> = {
   1: `
 CREATE TABLE folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, profile TEXT NOT NULL CHECK(profile IN ('code','documents')),
@@ -102,6 +102,7 @@ CREATE TABLE imports (key TEXT PRIMARY KEY, done_at TEXT NOT NULL, report TEXT N
 CREATE TABLE chunk_refs (content TEXT NOT NULL, chunk_rowid INTEGER NOT NULL, PRIMARY KEY(content,chunk_rowid)) WITHOUT ROWID;
 INSERT INTO chunk_refs (content,chunk_rowid) SELECT content,rowid FROM chunks;
 `,
+  6: `ALTER TABLE external_sources ADD COLUMN public_file_links INTEGER NOT NULL DEFAULT 0;`,
   5: `
 CREATE TABLE drive_accounts(id TEXT PRIMARY KEY, provider TEXT NOT NULL, name TEXT NOT NULL, credentials TEXT NOT NULL);
 ALTER TABLE external_sources ADD COLUMN account_id TEXT REFERENCES drive_accounts(id);
@@ -380,7 +381,7 @@ export class LibraryRegistry {
     return { connected: false, nameTaken: !!this.db.prepare('SELECT 1 FROM folders WHERE lower(name)=lower(?) AND deleted_at IS NULL').get(name) };
   }
   createFolder(actor: LibraryActor, input: { name: string; description?: string; profile?: LibraryProfile; classification?: LibraryClassification; outputPolicy?: OutputPolicy;
-    active?: boolean; quotaBytes?: number; managers?: { userId: string; actions: LibraryAction[] }[]; origin?: string; external?: ExternalSelection }) {
+    active?: boolean; quotaBytes?: number; managers?: { userId: string; actions: LibraryAction[] }[]; origin?: string; external?: ExternalSelection; publicFileLinks?: boolean }) {
     if (!actor.admin) throw new BridgeError('Папки библиотеки создаёт администратор.', 403);
     const name = input.name.trim();
     if (!name || name.length > 120) throw new BridgeError('Укажите название папки до 120 символов.');
@@ -395,6 +396,7 @@ export class LibraryRegistry {
             quota, Number(input.active ?? (input.classification !== 'restricted')),
             actor.id, new Date(this.now()).toISOString(), input.origin ?? null);
         if (input.external) this.external.attach(actor.id, id, input.external);
+        if (input.publicFileLinks) this.external.setPublicFileLinks(id, true);
         for (const m of input.managers ?? []) this.db.prepare('INSERT INTO folder_managers VALUES (?,?,?)').run(id, m.userId, JSON.stringify([...new Set(m.actions)]));
         return this.summary(this.folderRow(id)!, actor);
       }, () => [{ actorId: actor.id, action: 'library.folder.create', targetId: id }]);
@@ -410,9 +412,9 @@ export class LibraryRegistry {
     }
   }
   updateFolder(actor: LibraryActor, id: string, input: { revision: number; name?: string; description?: string; profile?: LibraryProfile; classification?: LibraryClassification;
-    outputPolicy?: OutputPolicy; active?: boolean; quotaBytes?: number; managers?: { userId: string; actions: LibraryAction[] }[] }) {
+    outputPolicy?: OutputPolicy; publicFileLinks?: boolean; active?: boolean; quotaBytes?: number; managers?: { userId: string; actions: LibraryAction[] }[] }) {
     const row = this.requireFolder(actor, id, 'manage');
-    if ((input.managers || input.classification || input.active !== undefined || input.quotaBytes !== undefined) && !actor.admin) {
+    if ((input.publicFileLinks !== undefined || input.managers || input.classification || input.active !== undefined || input.quotaBytes !== undefined) && !actor.admin) {
       throw new BridgeError('Права, состояние папки и квоту меняет администратор.', 403);
     }
     if (input.managers) this.validateManagers(input.managers);
@@ -427,6 +429,7 @@ export class LibraryRegistry {
         this.db.prepare('UPDATE folders SET name=?, description=?, profile=?, classification=?, output_policy=?, quota_bytes=?, active=?, revision=revision+1 WHERE id=?')
           .run(name, (input.description ?? row.description).trim().slice(0, 2000), input.profile ?? row.profile, input.classification ?? row.classification,
             input.outputPolicy ?? row.output_policy, quota, input.active === undefined ? row.active : Number(input.active), id);
+        if (input.publicFileLinks !== undefined) this.external.setPublicFileLinks(id, input.publicFileLinks);
         if (input.managers) {
           this.db.prepare('DELETE FROM folder_managers WHERE folder_id=?').run(id);
           for (const m of input.managers) this.db.prepare('INSERT INTO folder_managers VALUES (?,?,?)').run(id, m.userId, JSON.stringify([...new Set(m.actions)]));

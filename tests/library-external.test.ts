@@ -76,7 +76,7 @@ test('existing drive libraries retain their own encrypted credentials after the 
   const before = new LibraryRegistry(root,{});
   const folder = before.createFolder(admin,{name:'Old docs'});
   const sealed = before.settings.seal({access:'old-access',expires:Date.now()+3600_000});
-  before.db.exec('DROP INDEX external_sources_account; ALTER TABLE external_sources DROP COLUMN account_id; DROP TABLE drive_accounts; PRAGMA user_version=4');
+  before.db.exec('ALTER TABLE external_sources DROP COLUMN public_file_links; DROP INDEX external_sources_account; ALTER TABLE external_sources DROP COLUMN account_id; DROP TABLE drive_accounts; PRAGMA user_version=4');
   before.db.prepare('INSERT INTO external_sources(folder_id,provider,remote_id,identity,name,credentials) VALUES (?,?,?,?,?,?)')
     .run(folder.id,'google','docs','docs','Docs',sealed);
   before.close();
@@ -188,7 +188,7 @@ test('Yandex API apps use the verification page and exchange the displayed code 
   const params = new URL(login.url).searchParams;
   assert.equal(params.get('redirect_uri'), redirect);
   assert.equal(params.get('response_type'), 'code');
-  assert.equal(params.get('scope'), 'cloud_api:disk.read');
+  assert.equal(params.get('scope'), 'cloud_api:disk.read cloud_api:disk.write');
   assert.equal(params.get('code_challenge_method'), 'S256');
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     assert.equal(url, providers.yandex.token);
@@ -461,4 +461,122 @@ test('external HTTP connection uses regular project grants and checks remote acc
   const state = registry.currentState(folder.id)!;
   const file = registry.fileByPath(state.id,'help.txt')!;
   assert.equal((await f.req('GET','/api/library/'+folder.id+'/files/'+file.file_id+'/original?download=1',f.admin)).statusCode,403);
+});
+
+
+test('Google returns the provider view URL with its resource key and preserves existing permissions', async t => {
+  const drive = new CloudDrive('google', 'token');
+  const file = { id: 'f1', name: 'manual.pdf', revision: '1', dir: false };
+  const link = 'https://drive.google.com/open?id=f1&resourcekey=test';
+  let role = '', writes = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(new URL(url).pathname.split('/')[4], file.id);
+    if (!url.includes('/permissions?')) return Response.json({ id: file.id, mimeType: 'application/pdf', webViewLink: role && link });
+    if (init.method === 'POST') {
+      assert.deepEqual(JSON.parse(String(init.body)), { type: 'anyone', role: 'reader', allowFileDiscovery: false });
+      writes++;
+      role = 'reader';
+      return Response.json({ type: 'anyone', role });
+    }
+    return Response.json({ permissions: role ? [{ type: 'anyone', role }] : [] });
+  });
+  for (let i = 0; i < 2; i++) assert.equal(await drive.shareFile(file, () => {}), link);
+  role = 'writer';
+  await assert.rejects(drive.shareFile(file, () => {}), /только на просмотр/);
+  await assert.rejects(drive.shareFile({ ...file, dir: true }, () => {}));
+  assert.equal(writes, 1);
+});
+
+test('Yandex publishes a file and checks its identity and anonymous read rights on reuse', async t => {
+  const drive = new CloudDrive('yandex', 'token');
+  const file = { id: 'disk:/Docs/Паспорт.pdf', identity: 'resource', name: 'Паспорт.pdf', revision: '1', dir: false };
+  const link = 'https://disk.yandex.ru/d/example';
+  let writes = 0, right = 'read', type = 'file';
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const request = new URL(url);
+    assert.equal(request.searchParams.get('path'), file.id);
+    if (init.method === 'PUT') {
+      assert.equal(request.pathname, '/v1/disk/resources/publish');
+      assert.deepEqual(JSON.parse(String(init.body)), { public_settings: { accesses: [{ macros: ['all'], rights: ['read'] }] } });
+      writes++;
+      return Response.json({});
+    }
+    if (request.pathname.endsWith('/public-settings')) return Response.json({ accesses: [{ macros: ['all'], rights: [right] }] });
+    return Response.json({ resource_id: file.identity, type, public_url: writes ? link : undefined });
+  });
+  for (let i = 0; i < 2; i++) assert.equal(await drive.shareFile(file, () => {}), link);
+  right = 'write';
+  await assert.rejects(drive.shareFile(file, () => {}), /только на просмотр/);
+  type = 'dir';
+  await assert.rejects(drive.shareFile(file, () => {}));
+  assert.equal(writes, 1);
+});
+
+test('project chat discovers Dropbox sharing, passes the viewer URL to the available ERP method, and respects revocation', async t => {
+  const { fixture, idle } = await import('./library-app.js');
+  process.env.BRIDGE_PUBLIC_ORIGIN = 'https://platform.example';
+  const f = await fixture();
+  t.after(() => f.app.close());
+  const manual = { '.tag': 'file', id: 'id:manual', path_display: '/Docs/P-100.txt', name: 'P-100.txt', size: 6, rev: '1' };
+  const link = { '.tag': 'file', id: manual.id, url: 'https://www.dropbox.com/scl/fi/example/P-100.txt?rlkey=example',
+    link_permissions: { effective_audience: { '.tag': 'public' }, link_access_level: { '.tag': 'viewer' } } };
+  let writes = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === providers.dropbox.token) return Response.json({ access_token: 'token' });
+    if (url.endsWith('/list_folder')) return Response.json({ has_more: false, entries: JSON.parse(String(init.body)).path === ''
+      ? [{ '.tag': 'folder', id: 'id:docs', name: 'Docs', path_display: '/Docs' }] : [manual] });
+    if (url.endsWith('/files/download')) return new Response('manual');
+    if (url.endsWith('/list_shared_links')) {
+      assert.deepEqual(JSON.parse(String(init.body)), { path: manual.id, direct_only: true });
+      return Response.json({ links: writes ? [link] : [] });
+    }
+    assert.ok(url.endsWith('/create_shared_link_with_settings'));
+    assert.deepEqual(JSON.parse(String(init.body)), { path: manual.id, settings: { audience: 'public', access: 'viewer' } });
+    writes++;
+    return Response.json(link);
+  });
+  const { registry } = f.workspace.library;
+  registry.settings.write('dropbox', { id: 'client', secret: 'secret' });
+  const auth = registry.external.auth;
+  const { state } = auth.begin(admin.id, 'dropbox');
+  await auth.finish(admin.id, state, 'code');
+  await auth.folders(admin.id, state);
+  const folder = registry.createFolder(admin, { name: 'Manuals', outputPolicy: 'excerpts_allowed', publicFileLinks: true,
+    external: { connection: state, folder: 'id:docs' } });
+  await registry.external.sync(folder.id);
+  await f.workspace.library.indexer.drain();
+  const base = `/api/projects/${f.project.id}/library`;
+  const connection = await f.req('POST', base, f.admin, { folderId: folder.id });
+  assert.equal(connection.statusCode, 201);
+  assert.equal((await f.req('PUT', base + '/' + folder.id + '/grants', f.admin, {
+    profileId: 'universal', enabled: true, revision: connection.json().revision,
+  })).statusCode, 200);
+  const saved: unknown[] = [];
+  f.workspace.prepareFastkoreTools = async () => ({ tools: {
+    definitions: [{ name: 'fastkore_TestSaveLink', type: 'function', description: 'Test connection', inputSchema: { type: 'object' } }],
+    async call(_, args) { saved.push(args); return { success: true, text: 'ok' }; },
+  } });
+  f.holder.respond = async (request, signal) => {
+    const tools = request.tools!;
+    assert.match(request.prompt + request.developerInstructions, /library_share_file/);
+    const search = await tools.call('library_search', { query: 'P-100', mode: 'files' }, signal);
+    const [file] = JSON.parse(search.text).matches;
+    const params = { folder: file.folderId, fileId: file.fileId };
+    const shared = await tools.call('library_share_file', params, signal);
+    assert.equal(shared.success, true, shared.text);
+    const { url } = JSON.parse(shared.text);
+    assert.equal(JSON.parse((await tools.call('library_share_file', params, signal)).text).url, url);
+    assert.equal((await tools.call('fastkore_TestSaveLink', { objectId: 'P-100', url }, signal)).success, true);
+    manual.rev = '2'; // A sharing-only revision bump must still allow delivery of the ERP result.
+    registry.updateFolder(admin, folder.id, { revision: folder.revision, publicFileLinks: false });
+    assert.equal((await tools.call('library_share_file', params, signal)).success, false);
+    return 'Записано';
+  };
+  const chat = (await f.req('POST', `/api/projects/${f.project.id}/chats`, f.token, {})).json();
+  const route = `/api/projects/${f.project.id}/chats/${chat.id}`;
+  await f.req('POST', route + '/messages', f.token, { text: 'Добавь ссылку на паспорт P-100 в номенклатуру' });
+  await idle(f.workspace);
+  assert.equal((await f.req('GET', route, f.token)).json().messages.at(-1).text, 'Записано');
+  assert.deepEqual(saved, [{ objectId: 'P-100', url: link.url }]);
+  assert.equal(writes, 1);
 });

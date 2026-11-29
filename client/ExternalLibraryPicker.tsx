@@ -10,9 +10,9 @@ const guides = {
   dropbox: { url: 'https://www.dropbox.com/developers/apps/create', id: 'App key', secret: 'App secret', location: 'Settings', redirect: 'OAuth 2 → Redirect URIs',
     steps: ['Создайте приложение с типом Scoped access. Выберите App Folder для отдельной папки приложения или Full Dropbox для выбора существующих папок на Диске.'] },
   google: { url: 'https://console.cloud.google.com/apis/credentials', id: 'Client ID', secret: 'Client secret', location: 'Клиенты OAuth', redirect: 'Authorized redirect URIs',
-    steps: ['Выберите проект в Google Cloud и включите Google Drive API.', 'Настройте экран согласия в Google Auth Platform. В разделе Data Access добавьте разрешение https://www.googleapis.com/auth/drive.readonly.', 'Откройте Clients → Create client и выберите Web application.'] },
+    steps: ['Выберите проект в Google Cloud и включите Google Drive API.', 'Настройте экран согласия в Google Auth Platform. В разделе Data Access добавьте разрешение https://www.googleapis.com/auth/drive.', 'Откройте Clients → Create client и выберите Web application.'] },
   yandex: { url: 'https://oauth.yandex.ru/client/new/', id: 'ClientID', secret: 'Client secret', location: 'Карточка приложения', redirect: 'Redirect URI',
-    steps: ['Выберите «Для доступа к API или отладки». Укажите название приложения и контактную почту.', 'В правах доступа найдите Яндекс Диск и выберите «Чтение всего Диска» (cloud_api:disk.read).'] },
+    steps: ['Выберите «Для доступа к API или отладки». Укажите название приложения и контактную почту.', 'В правах доступа найдите Яндекс Диск и выберите чтение и запись (cloud_api:disk.read и cloud_api:disk.write).'] },
 };
 function GoogleTestUsers() {
   return <aside className="library-drive-permissions">
@@ -31,12 +31,13 @@ function GoogleTestUsers() {
 
 function DropboxPermissions() {
   return <aside className="library-drive-permissions">
-    <strong>Включите оба разрешения для чтения</strong>
+    <strong>Включите разрешения для чтения файлов и создания ссылок</strong>
     <p>Откройте своё приложение в <a className="library-provider-link" href="https://www.dropbox.com/developers/apps" target="_blank" rel="noreferrer">кабинете Dropbox ↗</a>.
-      На вкладке <b>Permissions</b> найдите раздел «Файлы и папки» (Files and folders) и поставьте две галочки.</p>
+      На вкладке <b>Permissions</b> отметьте права в разделах Files and folders и Sharing.</p>
     <ul>
       <li><code>files.metadata.read</code> — видеть названия файлов и папок.</li>
       <li><code>files.content.read</code> — читать содержимое файлов.</li>
+      <li><code>sharing.read</code> и <code>sharing.write</code> — получать и создавать ссылки на просмотр.</li>
     </ul>
     <p>Нажмите <b>Submit</b> внизу страницы, чтобы сохранить разрешения.</p>
   </aside>;
