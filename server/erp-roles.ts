@@ -1,9 +1,10 @@
 import type { Credential, FastkoreRole, FastkoreRoleSummary, Project, ProjectRoleLabel, State, TeamUser, User } from '../shared/types.js';
 
+type RoleCredential = Pick<Credential, 'source' | 'userId' | 'installationId' | 'externalRoles'>;
 type RoleState = Pick<State, 'sso' | 'externalIdentities' | 'security'>;
 const projectCreationRoles = new Set(['руководитель', 'системный администратор']);
 
-export function canAccessProject(user: User, project: Project, credential?: Credential) {
+export function canAccessProject(user: User, project: Project, credential?: RoleCredential) {
   if (user.disabled || project.deletedAt) return false;
   if (user.role === 'admin') return true;
   return credential?.source === 'fastkore' && credential.userId === user.id &&
@@ -54,7 +55,7 @@ export function canUseAssistant(state: Pick<State, 'sso' | 'assistant'>, user: U
 }
 
 export const erpReadOnlyMessage = 'Роль Fastkore разрешает только чтение. Эта операция заблокирована.';
-export function erpFileWriteAllowed(state: RoleState, credential: Credential) {
+export function erpFileWriteAllowed(state: RoleState, credential: RoleCredential) {
   if (credential.source !== 'fastkore' || !credential.installationId) return false;
   if (!credential.externalRoles?.length) return true;
   return credential.externalRoles.some(role => erpRolePermissions(state, credential.installationId!, role.id).fileWrite);
@@ -65,13 +66,13 @@ export const fastkoreReadCommands = new Set([
   'report definition show',
 ]);
 
-export function isErpReadOnly(state: RoleState, credential: Credential) {
+export function isErpReadOnly(state: RoleState, credential: RoleCredential) {
   const { installationId, source, externalRoles } = credential;
   return source === 'fastkore' && !!installationId &&
     (externalRoles?.some(role => erpRolePermissions(state, installationId, role.id).readOnly) ?? false);
 }
 
-export function erpCredentialPermissions(state: RoleState, credential: Credential) {
+export function erpCredentialPermissions(state: RoleState, credential: RoleCredential) {
   if (credential.source !== 'fastkore' || !credential.installationId) return { mcp: false, cli: false };
   const roles = credential.externalRoles;
   // Preserve existing access for older ERP servers and employees without role metadata.
@@ -80,7 +81,7 @@ export function erpCredentialPermissions(state: RoleState, credential: Credentia
   return { mcp: permissions.some(role => role.mcp), cli: permissions.some(role => role.cli) };
 }
 
-export function internetCredentialPermissions(state: RoleState, credential: Credential) {
+export function internetCredentialPermissions(state: RoleState, credential: RoleCredential) {
   const memberships = credential.source === 'fastkore' && credential.installationId
     ? [{ installationId: credential.installationId, roles: credential.externalRoles }]
     : erpRolesForUser(state, credential.userId);

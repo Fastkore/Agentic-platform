@@ -7,6 +7,8 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Workspace } from './workspace.js';
 import { BridgeError } from './store.js';
+import { previewUserAccess } from './access-preview.js';
+import type { PreviewSelection } from '../shared/access-preview.js';
 import { Access, publicUser, type Principal } from './access.js';
 import { maxUploadBytes } from './file-storage.js';
 import { knowledgeRoutes } from './knowledge-routes.js';
@@ -121,10 +123,10 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
       return error instanceof BridgeError ? error.message : 'Не удалось проверить подключение CLI. Попросите администратора проверить службу CLI и сертификат ERP.';
     }
   }
-  function erpToolAccess(credential: Credential) {
+  function erpToolAccess(credential: Credential, inspectOnly = false) {
     const roles = erpCredentialPermissions(workspace.store.state, credential);
     const binding = sso?.delegationBinding(credential);
-    const toolsStatus = credential.source === 'fastkore' ? fastkoreMcp?.status(credential, binding) : undefined;
+    const toolsStatus = credential.source === 'fastkore' ? fastkoreMcp?.status(credential, binding, inspectOnly) : undefined;
     const login = credential.source !== 'fastkore' ? 'Откройте помощника из Fastkore под своей учётной записью для доступа к данным ERP.' : undefined;
     const reconnect = toolsStatus === 'reauth' ? fastkoreMcp?.reconnectReason(credential) : undefined;
     const delegation = reconnect ?? (credential.browserParentId ? 'Этот браузерный сеанс открыт для настроек. Для работы с данными вернитесь в чат внутри Fastkore.'
@@ -513,6 +515,16 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   app.get<{ Querystring: { includeDeleted?: 'true' } }>('/api/users',
     { schema: { querystring: object({ includeDeleted: { const: 'true' } }) } },
     request => access.users(user(request), request.query.includeDeleted === 'true'));
+  app.get<{ Params: { userId: string }; Querystring: PreviewSelection }>('/api/admin/users/:userId/access-preview', {
+    schema: { querystring: object({ identity: string(200), project: string(100), agent: string(100) }) },
+  }, request => {
+    settingsAdmin(request);
+    return previewUserAccess(workspace, request.params.userId, request.query, {
+      validSession: credential => !!sso?.credentialValid(credential),
+      erp: credential => erpToolAccess(credential, true),
+      cliConfigured: !!fastkoreCli, searchConfigured: !!accountWorker,
+    });
+  });
   app.get('/api/admin/erp-roles', async request => {
     admin(request);
     return erpRoleCatalog(workspace.store.state);

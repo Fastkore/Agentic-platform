@@ -106,26 +106,26 @@ export class FastkoreMcp {
   constructor(private readonly sso: Pick<FastkoreSso, 'delegationBinding' | 'openDelegation'>,
     private readonly forgetDelegation: (credentialId: string, reason: ErpDelegationLoss) => Promise<void>) {}
 
-  status(credential: Credential, binding = this.sso.delegationBinding(credential)): 'unavailable' | 'ready' | 'reauth' {
+  status(credential: Credential, binding = this.sso.delegationBinding(credential), inspectOnly = false): 'unavailable' | 'ready' | 'reauth' {
     if (credential.erpDelegationRevoked || this.expired.has(credential.id)) return 'reauth';
     const stored = credential.erpDelegation;
     if (!stored) return 'unavailable';
     if (stored.expiresAt <= Date.now() || (binding && stored.revision !== binding.revision)) {
-      void this.invalidate(credential.id, stored.expiresAt <= Date.now() ? 'expired' : 'binding_changed');
+      if (!inspectOnly) void this.invalidate(credential.id, stored.expiresAt <= Date.now() ? 'expired' : 'binding_changed');
       return 'reauth';
     }
     if (!binding) {
       const session = this.sessions.get(credential.id);
-      if (session) session.catalog = undefined;
+      if (!inspectOnly && session) session.catalog = undefined;
       return 'unavailable';
     }
     if (!this.sessions.has(credential.id) && !this.sso.openDelegation(credential, binding.revision)) {
-      void this.invalidate(credential.id, 'grant_unreadable');
+      if (!inspectOnly) void this.invalidate(credential.id, 'grant_unreadable');
       return 'reauth';
     }
     if (!binding.mcpUrl) {
       const session = this.sessions.get(credential.id);
-      if (session) session.catalog = undefined;
+      if (!inspectOnly && session) session.catalog = undefined;
       return 'unavailable';
     }
     return 'ready';

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { excluded, suspiciousSecret, pathKey, profileExclusions, type ExternalProvider, type ExternalSelection, type ExternalSummary } from '../../shared/library.js';
+import { excluded, suspiciousSecret, pathKey, profileExclusions, type ExternalProvider, type ExternalSelection, type ExternalSummary, type OutputPolicy } from '../../shared/library.js';
 import { BridgeError } from '../store.js';
 import { blobKey } from './blob-store.js';
 import { CloudDrive, entryPath, type DriveEntry } from './cloud-drive.js';
@@ -42,7 +42,13 @@ export class ExternalLibraries {
       throw new BridgeError('Публичные ссылки доступны для внешних дисков.');
     }
   }
-  allowsPublicFileLinks(id: string) { return !!this.source(id)?.public_file_links; }
+  publicLinkPolicy(id: string, classification: string, outputPolicy?: OutputPolicy) {
+    const row = this.db.prepare('SELECT public_file_links FROM external_sources WHERE folder_id=?').get(id);
+    if (!row) return undefined;
+    if (!row.public_file_links) return { allowed: false, reason: 'Публикация выключена у внешней библиотеки.' };
+    if (classification !== 'shared' || outputPolicy !== 'excerpts_allowed') return { allowed: false, reason: 'Для публикации нужен режим «Короткие цитаты» у общей папки.' };
+    return { allowed: true };
+  }
   private source(id: string) { return this.db.prepare('SELECT * FROM external_sources WHERE folder_id=?').get(id) as Source | undefined; }
   summary(id: string): ExternalSummary | undefined {
     const row = this.db.prepare(`SELECT e.public_file_links,e.provider,e.name,e.checked_at,e.error,e.lease_until,a.name AS accountName

@@ -152,6 +152,20 @@ export class LibraryPolicy {
     const outputPolicy = strictest(folder.output_policy, connection.output_policy, grant?.output_policy);
     return { allowed: reasons.length === 0, reasons, outputPolicy, folder, grant, paths: parsePaths(grant?.paths ?? null) };
   }
+  previewFolders(projectId: string, profileId: string) {
+    const rows = this.db.prepare('SELECT f.id FROM connections c JOIN folders f ON f.id=c.folder_id WHERE c.project_id=? AND f.deleted_at IS NULL ORDER BY f.name')
+      .all(projectId) as { id: string }[];
+    return rows.map(({ id }) => {
+      const access = this.effective(undefined, projectId, profileId, id);
+      const folder = access.folder!;
+      const state = this.registry.currentState(id);
+      const links = this.registry.external.publicLinkPolicy(id, folder.classification, access.outputPolicy);
+      return { id, name: folder.name, restricted: folder.classification === 'restricted',
+        reasons: access.reasons.map(r => accessReasons[r]), outputPolicy: access.outputPolicy,
+        files: state?.total_files ?? 0, indexed: state?.indexed_files ?? 0, assignedFiles: access.paths?.length,
+        publicLinks: links && access.allowed && links.allowed, publicLinkReason: links?.reason };
+    });
+  }
   /** Rights only: content updates during an answer are allowed and not checked (owner decision). */
   stillAllowed(scope: RunLibraryScope, entry: ScopeEntry) {
     const access = this.effective(scope.actorId, scope.projectId, scope.profileId, entry.folderId, scope.credentialId);

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Folder, KeyRound, Save, Trash2, X } from 'lucide-react';
+import { Folder, KeyRound, Save, ShieldCheck, Trash2, X } from 'lucide-react';
+import { AccessPreviewDialog, type OpenAccessMatrix, type OpenPreviewSettings } from './AccessPreviewDialog';
 import { ActiveStatusChip } from './ActiveStatusChip';
 import { SettingsAction } from './SettingsAction';
 import { SettingsSpinner } from './SettingsSpinner';
@@ -58,8 +59,9 @@ export function AccountPanel({ request, renewed, fastkore }: { request: Request;
   </>;
 }
 
-export function TeamPanel({ request, self, manageAdministrators }: { request: Request; self: User; manageAdministrators: boolean }) {
+export function TeamPanel({ request, self, manageAdministrators, openMatrix, openSettings }: { request: Request; self: User; manageAdministrators: boolean; openMatrix: OpenAccessMatrix; openSettings: OpenPreviewSettings }) {
   const [users, setUsers] = useState<TeamUser[]>();
+  const [checking, setChecking] = useState<string>();
   const [removing, setRemoving] = useState<TeamUser>();
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
 
@@ -124,10 +126,13 @@ export function TeamPanel({ request, self, manageAdministrators }: { request: Re
             {user.projects.length ? <ul className="project-summary-chips" aria-label="Проекты">
               {user.projects.map(project => <li key={project.id}><Folder size={14} aria-hidden="true" /><span>{project.name}</span></li>)}
             </ul> : <span className="help">Нет доступных проектов</span>}
+            <button type="button" className="secondary team-preview-action" aria-label={'Проверить доступ · ' + user.name} aria-haspopup="dialog"
+              onClick={() => setChecking(user.id)}><ShieldCheck size={15} aria-hidden="true" />Проверить доступ</button>
           </td>
         </tr>)}</tbody>
       </table>}
     </section>}
+    {checking && users && <AccessPreviewDialog initialUser={checking} users={users} request={request} openMatrix={openMatrix} openSettings={openSettings} close={() => setChecking(undefined)} />}
     {error && <div className="inline-error" role="alert">{error}</div>}
   </>;
 }

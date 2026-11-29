@@ -1225,6 +1225,27 @@
 .person-cell :is(strong,b) { font-size: 14px; font-weight: 600; }
 .person-cell small { display: block; margin-top: 4px; color: var(--text-muted); font-size: 12px; }
 .person-avatar { display: grid; place-items: center; flex: 0 0 38px; width: 38px; height: 38px; border-radius: 50%; background: var(--avatar); color: var(--avatar-ink); font-size: 13px; font-weight: 600; border: 1px solid var(--control-border); }
+.team-preview-action { margin-top: 6px; }
+.workspace-dialog.access-preview-dialog { width: min(760px, calc(100vw - 24px)); }
+.access-preview-body { display: grid; gap: 14px; padding: 4px; }
+.access-preview-body > .secondary { justify-self: start; }
+.access-preview-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.access-preview-meta > p { margin: 0; }
+.access-preview-meta > button { margin-left: auto; }
+.access-preview-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); gap: 12px; }
+.access-preview-fields label { display: grid; gap: 6px; min-width: 0; }
+.access-preview-fields .settings-select { width: 100%; margin: 0; }
+.access-preview-list { list-style: none; padding: 0; margin: 0; }
+.access-preview-list li { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(150px, 2fr); align-items: baseline; gap: 4px 12px; border-bottom: 1px solid var(--border); padding: 9px 0; overflow-wrap: anywhere; }
+.access-preview-list :is(small, details) { grid-column: 1 / -1; color: var(--text-muted); }
+.access-preview-list summary { width: fit-content; cursor: pointer; }
+.access-preview-list span > svg { display: inline; vertical-align: middle; }
+.access-preview-body > p, .access-preview-body .setting-section { margin: 0; }
+.access-preview-body .setting-section { padding: 0; }
+.access-preview-link { display: inline-block; color: var(--text-secondary); text-decoration: underline; background: transparent; border: 0; cursor: pointer; padding: 2px 0; }
+.access-preview-list small > .access-preview-link { display: block; }
+.access-preview-list details > p { margin: 6px 0; }
+@media (max-width: 480px) { .access-preview-list li { grid-template-columns: 1fr; } }
 .team-access-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 label.active-status-chip {
   display: inline-flex; align-items: center; flex: none; gap: 7px; margin: 0; padding: 5px 10px;

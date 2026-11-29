@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useId, useState, type ReactNode } from 'reac
 import { Bot, Check, Database, FileText, MessageSquare, Pencil, Plus, Settings2, ShieldCheck, Trash2, Users, X } from 'lucide-react';
 import type { ChatView, ProjectAgentConnection, ProjectAgentPolicy, ProjectAgentSettings, ProjectRoleLabel, ProjectSummary } from '../shared/types';
 import type { ExternalProvider } from '../shared/library';
+import type { MatrixTarget } from './AccessPreviewDialog';
 import { WorkspaceDialog } from './WorkspaceDialog';
 import { ProjectRolesPanel } from './ProjectRolesPanel';
 import { ChatDefaultsEditor } from './ChatDefaultsEditor';
@@ -14,7 +15,9 @@ const ProjectLibraryPanel = lazy(() => import('./ProjectLibraryDialog').then(mod
 const sections = [['instructions', 'Инструкция', FileText], ['specialists', 'Агенты', Bot], ['library', 'Библиотеки', Database], ['access', 'Доступ к материалам', ShieldCheck], ['roles', 'Роли', Users], ['chats', 'Чаты', MessageSquare]] as const;
 type Section = typeof sections[number][0];
 
-export function ProjectSettingsDialog({ project, request, close, openSpecialist, rename, saveInstructions, remove, isAdmin, rolesChanged, renderChat, chatError, openAccounts }: {
+export function ProjectSettingsDialog({ project, request, close, openSpecialist, rename, saveInstructions, remove, isAdmin, rolesChanged, renderChat, chatError, openAccounts, initialMatrix, initialSection }: {
+  initialSection?: 'specialists' | 'roles';
+  initialMatrix?: MatrixTarget;
   project: ProjectSummary;
   request: <T>(url: string, init?: RequestInit) => Promise<T>;
   close: () => void;
@@ -35,10 +38,10 @@ export function ProjectSettingsDialog({ project, request, close, openSpecialist,
   const [pending, setPending] = useState(false);
   const [libraryPending, setLibraryPending] = useState(false);
   const [rolesPending, setRolesPending] = useState(false);
-  const [rolesOpened, setRolesOpened] = useState(false);
+  const [rolesOpened, setRolesOpened] = useState(initialSection === 'roles');
   const [error, setError] = useState('');
-  const [section, setSection] = useState<Section>(sections[0][0]);
-  const [libraryProfile, setLibraryProfile] = useState<string>();
+  const [section, setSection] = useState<Section>(initialMatrix ? 'access' : initialSection ?? sections[0][0]);
+  const [libraryProfile, setLibraryProfile] = useState(initialMatrix?.profileId);
   const [name, setName] = useState(project.name);
   const [renameDraft, setRenameDraft] = useState<string>();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -161,7 +164,7 @@ export function ProjectSettingsDialog({ project, request, close, openSpecialist,
     </> : section === 'chats' ? <ProjectChatsPanel projectId={project.id} request={request} renderChat={renderChat} />
       : section !== 'roles' ? <Suspense fallback={<SettingsSpinner label="Загрузка…" />}>
       <ProjectLibraryPanel key={libraryProfile ?? ''} project={project} request={request} section={section === 'library' ? 'folders' : 'access'}
-        isAdmin={isAdmin} initialProfileId={libraryProfile} pendingChanged={setLibraryPending} openAccounts={openAccounts} />
+        isAdmin={isAdmin} initialFolderId={initialMatrix?.folderId} initialProfileId={libraryProfile} pendingChanged={setLibraryPending} openAccounts={openAccounts} />
     </Suspense> : null}
     {rolesOpened && <div hidden={section !== 'roles'}>
       <ProjectRolesPanel projectId={project.id} request={request} onSaved={rolesChanged} pendingChanged={setRolesPending} />

@@ -26,6 +26,7 @@ import { ChatAccessPopover } from './ChatAccessPopover';
 import { ChatModelControls, reasoningOptions } from './ChatModelControls';
 import { runToolLabel } from './run-tool-label';
 import { WorkspaceDialog } from './WorkspaceDialog';
+import type { MatrixTarget } from './AccessPreviewDialog';
 import { ProjectSettingsDialog } from './ProjectSpecialistsDialog';
 import { ProjectInstructions, projectInstructionsHint } from './ProjectInstructions';
 import { ProjectSettingsCard } from './ProjectSettingsCard';
@@ -229,6 +230,8 @@ function App() {
   const [modelPreview, setModelPreview] = useState<{ name: string; url: string; format: PreviewModelFormat }>();
   const [screenshotPreview, setScreenshotPreview] = useState<{ file: File; preview: string }>();
   const projectFromComposer = useRef(false);
+  const [previewProjectSection, setPreviewProjectSection] = useState<'specialists' | 'roles'>();
+  const [matrixTarget, setMatrixTarget] = useState<MatrixTarget>();
   const [projectActionTarget, setProjectActionTarget] = useState<ProjectSummary | null>(null);
   const [settingsProjectSearch, setSettingsProjectSearch] = useState('');
   const projectActionFromSettings = useRef(false);
@@ -1364,9 +1367,11 @@ function App() {
     return instructions;
   }
   const settingsProjects = projects.filter(project => project.name.toLocaleLowerCase('ru').includes(settingsProjectSearch.trim().toLocaleLowerCase('ru')));
-  function openProjectSettings(project: ProjectSummary, trigger: HTMLButtonElement) {
+  function openProjectSettings(project: ProjectSummary, trigger?: HTMLButtonElement, matrix?: MatrixTarget, section?: 'specialists' | 'roles') {
+    setPreviewProjectSection(section);
+    setMatrixTarget(matrix);
     preloadSettingsPanels();
-    trigger.closest('details')?.removeAttribute('open');
+    trigger?.closest('details')?.removeAttribute('open');
     setError('');
     projectActionFromSettings.current = panel === 'settings';
     setProjectActionTarget(project);
@@ -1996,7 +2001,7 @@ function App() {
         save={(previous, text) => saveProjectInstructions(projectActionTarget.id, previous, text)} />
     </WorkspaceDialog>}
     {panel === 'project-settings' && projectActionTarget && canManageProjects &&
-      <ProjectSettingsDialog key={projectActionTarget.id} project={projectActionTarget} request={api} close={closeProjectPanel} isAdmin={isAdmin}
+      <ProjectSettingsDialog initialSection={previewProjectSection} initialMatrix={matrixTarget} key={projectActionTarget.id} project={projectActionTarget} request={api} close={closeProjectPanel} isAdmin={isAdmin}
         renderChat={renderHistory} chatError={error}
         openAccounts={isAdmin ? provider => { showSettings(); setInitialAccountsProvider(provider); setSettingsSection('library'); } : undefined}
         rename={name => saveProjectName(projectActionTarget.id, name)}
@@ -2030,7 +2035,19 @@ function App() {
           {instructionsPanel}
           <Suspense fallback={<SettingsSpinner label="Загрузка…" />}>
           {settingsSection === 'account' && <AccountPanel request={api} renewed={saveToken} fastkore={authSource === 'fastkore'} />}
-          {settingsSection === 'team' && <TeamPanel request={api} self={user} manageAdministrators={authSource === 'local'} />}
+          {settingsSection === 'team' && <TeamPanel request={api} self={user} manageAdministrators={authSource === 'local'} openSettings={(section, projectId, profile) => {
+            if (section === 'projectAgents' || section === 'projectRoles') {
+              const project = projects.find(p => p.id === projectId);
+              if (project) openProjectSettings(project, undefined, undefined, section === 'projectRoles' ? 'roles' : 'specialists');
+              return;
+            }
+            chooseSettingsSection(section);
+            if (section === 'profiles') setInitialSpecialistId(profile);
+          }} openMatrix={(id, matrix) => {
+            const project = projects.find(item => item.id === id);
+            if (project) openProjectSettings(project, undefined, matrix);
+            else setError('Обновите список проектов и повторите проверку.');
+          }} />}
           {settingsSection === 'projects' && <>
             <input type="search" aria-label="Поиск по проектам" placeholder="Поиск по проектам…" value={settingsProjectSearch}
               onChange={event => setSettingsProjectSearch(event.target.value)} />

@@ -16,11 +16,16 @@ import './library.css';
 const options = (record: Record<string, string>) => Object.entries(record).map(([value, label]) => ({ value, label }));
 
 /** Project → Library: the project's folders, their state and access of specialists; the same server rule decides for the agent. */
-export function ProjectLibraryPanel({ project, request, section, isAdmin, initialProfileId, pendingChanged, openAccounts }: {
-  project: ProjectSummary; request: Request; section: 'folders' | 'access'; isAdmin: boolean; initialProfileId?: string; pendingChanged: (pending: boolean) => void; openAccounts?: (provider: ExternalProvider) => void;
+export function ProjectLibraryPanel({ project, request, section, isAdmin, initialProfileId, initialFolderId, pendingChanged, openAccounts }: {
+  project: ProjectSummary; request: Request; section: 'folders' | 'access'; isAdmin: boolean; initialProfileId?: string; initialFolderId?: string; pendingChanged: (pending: boolean) => void; openAccounts?: (provider: ExternalProvider) => void;
 }) {
   const base = '/api/projects/' + encodeURIComponent(project.id) + '/library';
   const [view, setView] = useState<ProjectLibraryView>();
+  const ready = !!view;
+  const rowId = useId();
+  useEffect(() => {
+    if (ready && section === 'access' && initialFolderId) document.getElementById(rowId + initialFolderId)?.focus();
+  }, [ready, section, initialFolderId, rowId]);
   const [folders, setFolders] = useState<LibraryFolderSummary[]>([]);
   const [removing, setRemoving] = useState<LibraryConnection>();
   const [expanded, setExpanded] = useState<string>();
@@ -35,6 +40,7 @@ export function ProjectLibraryPanel({ project, request, section, isAdmin, initia
     try {
       const [next, list] = await Promise.all([request<ProjectLibraryView>(base), request<LibraryFolderSummary[]>('/api/library')]);
       setView(next); setFolders(list);
+      setProfileFilter(value => next.profiles.some(p => p.id === value) ? value : '');
     } catch (e) { setError((e as Error).message); }
   }, [base, request]);
   useEffect(() => { void load(); }, [load]);
@@ -125,7 +131,7 @@ export function ProjectLibraryPanel({ project, request, section, isAdmin, initia
         </div>
         {view.connections.length ? <div className="library-matrix-wrap"><table className="library-matrix">
           <thead><tr><th scope="col">Папка</th>{profiles.map(p => <th key={p.id} scope="col">{p.name}</th>)}</tr></thead>
-          <tbody>{view.connections.map(c => <tr key={c.folderId}>
+          <tbody>{view.connections.map(c => <tr key={c.folderId} id={rowId + c.folderId} tabIndex={c.folderId === initialFolderId ? -1 : undefined}>
             <th scope="row"><strong>{c.folderName}</strong><small>{c.current ? formatFileCount(c.current.files) : 'пусто'}</small></th>
             {profiles.map(p => {
               const cell = view.cells.find(x => x.folderId === c.folderId && x.profileId === p.id)!;

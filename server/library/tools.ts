@@ -83,8 +83,7 @@ export function withLibrary(other: CodexTools | undefined, ctx: LibraryToolConte
   };
   const basis = (found: ScopeEntry, path: string, line?: number, end?: number, section?: string) =>
     ({ folder: found.name, path, lines: line ? (end && end !== line ? `${line}-${end}` : String(line)) : undefined, section });
-  const canShare = (e: ScopeEntry) => e.outputPolicy === 'excerpts_allowed' && e.classification === 'shared'
-    && registry.external.allowsPublicFileLinks(e.folderId) && policy.stillAllowed(scope, e);
+  const canShare = (e: ScopeEntry) => registry.external.publicLinkPolicy(e.folderId, e.classification, e.outputPolicy)?.allowed && policy.stillAllowed(scope, e);
   const sharingAvailable = scope.entries.every(e => e.classification === 'shared') && scope.entries.some(canShare);
   return {
     definitions: [...(other?.definitions ?? []), ...definitions, ...(sharingAvailable ? [shareTool] : [])],
