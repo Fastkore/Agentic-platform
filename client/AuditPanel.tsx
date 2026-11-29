@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { ArrowDown, ArrowUp, CalendarDays, Layers, LockKeyhole, LogIn, RefreshCw, Search, Settings2, UserRound } from 'lucide-react';
 import type { AuditEvent, ProjectSummary, User } from '../shared/types';
+import { RequestReviewsPanel, type ReviewHistory } from './RequestReviewsPanel';
+import { SettingsTabStrip } from './SettingsTabs';
 import { Select } from './Select';
 import { ProgressRing, SettingsSpinner } from './SettingsSpinner';
 import { shortUserName, userInitials } from './user-name';
 
 type Request = <T>(url: string, init?: RequestInit) => Promise<T>;
 const labels: Record<string, string> = {
+  'review.settings.update': 'Изменены правила проверки', 'review.scan': 'Начата проверка обращений',
+  'review.dialogue.open': 'Открыт диалог для разбора', 'review.decision': 'Сохранено решение по запросу',
   setup: 'Настройка руководителя', 'user.create': 'Создан пользователь', 'sso.user.create': 'Создан пользователь',
   'sso.login': 'Вход через Fastkore', 'sso.identity.link': 'Связана учётная запись Fastkore',
   'sso.browser.login': 'Вход в настройки из Fastkore',
@@ -40,7 +44,20 @@ function category(action: string) {
   return 'action';
 }
 
-export function AuditPanel({ request }: { request: Request }) {
+const auditTabs = [['events', 'События', Layers], ['reviews', 'Запросы на проверку', Search]] as const;
+export function AuditPanel({ request, renderHistory }: { request: Request; renderHistory: ReviewHistory }) {
+  const [tab, setTab] = useState<'events' | 'reviews'>('events');
+  const id = useId();
+  const panelId = (key: string) => id + key + '-panel';
+  return <>
+    <SettingsTabStrip sections={auditTabs} value={tab} select={setTab} id={id} label="Разделы журнала доступа" panelId={panelId}/>
+    <div role="tabpanel" id={panelId(tab)} aria-labelledby={id+tab}>
+      {tab === 'events' ? <AuditEvents request={request} /> : <RequestReviewsPanel request={request} renderHistory={renderHistory} />}
+    </div>
+  </>;
+}
+
+function AuditEvents({ request }: { request: Request }) {
   const [data, setData] = useState<{ events: AuditEvent[]; users: User[]; projects: ProjectSummary[] }>();
   const [error, setError] = useState('');
   const [period, setPeriod] = useState('7'), [actor, setActor] = useState('all'), [eventType, setEventType] = useState('all');

@@ -1332,6 +1332,7 @@ function App() {
           {label ?? (enabled ? 'Разрешено' : 'Недоступно')}
         </span>
       </li>)}</ul>
+      {status.requestReviewConfigured && !isAssistant && <p className="help">Обращения в проекте могут проверяться по правилам организации.</p>}
     </div>;
   }
   const catalogOptions = catalog?.models.filter(model => !isAutomaticModel(model.id)).map(model => ({ value: model.id, label: model.name })) ?? [];
@@ -1395,9 +1396,11 @@ function App() {
     projectFromComposer.current = false;
     setPanel(null);
   };
-  const renderHistory = (conversation: Chat, project: string) => <>
+  const renderHistory = (conversation: Chat, project: string, markedId?: string) => <>
       {conversation.messages.filter(message => message.status !== 'running' || message.text.trim() || message.attachments.length)
-        .map(message => <article key={message.id} className={'conversation-message is-' + message.role}>
+        .map(message => <article key={message.id} className={'conversation-message is-' + message.role}
+          data-review-target={message.id === markedId || undefined} tabIndex={message.id === markedId ? -1 : undefined}>
+        {message.id === markedId && <small className="review-mark">Отмеченный запрос</small>}
         {message.role === 'assistant' ? message.text && <ChatMarkdown text={message.text} origin={location.origin}
           files={inFastkore && message.status === 'complete' && message.attachments.length ? message.attachments : undefined} /> :
           <div className="question-bubble">
@@ -2061,7 +2064,7 @@ function App() {
             onChanged={() => { void api<Status>('/api/status').then(setStatus).catch(() => {}); }} />}
           {settingsSection === 'library' && <LibraryPanel request={api} isAdmin={isAdmin} initialAccountsProvider={initialAccountsProvider} />}
           {settingsSection === 'profiles' && <SpecialistsPanel request={api} initialProfileId={initialSpecialistId} />}
-          {settingsSection === 'audit' && <AuditPanel request={api} />}
+          {settingsSection === 'audit' && <AuditPanel request={api} renderHistory={renderHistory} />}
           {settingsSection === 'usage' && <UsagePanel request={api} />}
           {settingsSection === 'fastkore' && <FastkorePanel request={api} currentInstallationOnly={authSource === 'fastkore'} />}
           {(settingsSection === 'knowledgeFastkore' || settingsSection === 'knowledgeCompany') && <KnowledgePanel

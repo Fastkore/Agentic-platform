@@ -9,6 +9,7 @@ import { Workspace } from './workspace.js';
 import { BridgeError } from './store.js';
 import { previewUserAccess } from './access-preview.js';
 import type { PreviewSelection } from '../shared/access-preview.js';
+import { reviewDays, reviewDecisions, reviewIntervals, type ReviewDecision, type ReviewSettings } from '../shared/request-review.js';
 import { Access, publicUser, type Principal } from './access.js';
 import { maxUploadBytes } from './file-storage.js';
 import { knowledgeRoutes } from './knowledge-routes.js';
@@ -525,6 +526,40 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
       cliConfigured: !!fastkoreCli, searchConfigured: !!accountWorker,
     });
   });
+  const reviewPath = '/api/admin/request-reviews';
+  const reviewPeriod = { type: 'integer', enum: [...reviewDays] };
+  const reviewDecision = { enum: Object.keys(reviewDecisions) };
+  app.get<{ Querystring: { days?: string; author?: string; offset?: string } }>(reviewPath, {
+    schema: { querystring: object({ days: { enum: reviewDays.map(String) }, author: string(100), offset: { type: 'string', pattern: '^[0-9]{1,7}$' } }) },
+  }, request => {
+    settingsAdmin(request);
+    const { days = '7', author, offset = '0' } = request.query;
+    return workspace.requestReviews.report(Number(days), author, Number(offset), access, principal(request));
+  });
+  app.put<{ Body: Pick<ReviewSettings, 'instruction' | 'intervalMinutes' | 'revision'> }>(reviewPath + '/settings', {
+    schema: { body: object({ instruction: { type: 'string', maxLength: 8000 }, intervalMinutes: { type: 'integer', enum: [...reviewIntervals] },
+      revision: { type: 'integer', minimum: 0 } }, ['instruction', 'intervalMinutes', 'revision']) },
+  }, request => {
+    workspace.requestReviews.configure(request.body, settingsAdmin(request).id);
+    return { ok: true };
+  });
+  app.post<{ Body: { days: number } }>(reviewPath + '/scan', { schema: { body: object({ days: reviewPeriod }, ['days']) } }, (request, reply) => {
+    workspace.requestReviews.manual(request.body.days, settingsAdmin(request).id);
+    return reply.code(202).send({ ok: true });
+  });
+  app.get<{ Params: { id: string } }>(reviewPath + '/:id/dialogue', request => {
+    settingsAdmin(request);
+    return workspace.requestReviews.dialogue(request.params.id, access, principal(request));
+  });
+  app.patch<{ Params: { id: string }; Body: { decision: ReviewDecision; previous: ReviewDecision; ruleVersion: number } }>(reviewPath + '/:id', {
+    schema: { body: object({ decision: reviewDecision, previous: reviewDecision, ruleVersion: { type: 'integer', minimum: 1 } },
+      ['decision', 'previous', 'ruleVersion']) },
+  }, request => {
+    settingsAdmin(request);
+    const { decision, previous, ruleVersion } = request.body;
+    workspace.requestReviews.decide(request.params.id, ruleVersion, decision, previous, access, principal(request));
+    return { ok: true };
+  });
   app.get('/api/admin/erp-roles', async request => {
     admin(request);
     return erpRoleCatalog(workspace.store.state);
@@ -852,6 +887,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
         agentInstructions: manageSettings ? settings.agentInstructions : undefined,
         executionConcurrency: manageSettings && workspace.isolatedCodex ? workspace.executionConcurrency : undefined },
       addresses: publicOrigin ? [publicOrigin] : addresses(port, lan), port, lan, executionDisabled: workspace.executionDisabled,
+      requestReviewConfigured: !!workspace.store.requestReviews.config().instruction,
       dictationAvailable: !!transcribeDictation, dictationEnabled: dictationEnabled(),
       fastkoreToolsStatus, toolPermissions,
       storageWarning: u.role === 'admin' ? workspace.store.warning : undefined,
@@ -1581,6 +1617,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   });
   app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: 'Адрес не найден.' }));
   app.addHook('onClose', async () => { await workspace.shutdown(); });
+  workspace.requestReviews.start();
   workspace.start(job => { if (job.credentialId) access.authenticateCredential(job.credentialId); });
   return app;
 }

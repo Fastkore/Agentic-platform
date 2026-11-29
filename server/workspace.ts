@@ -5,10 +5,12 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, stat, unlink, wr
 import { tmpdir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { AgentProfile, AssistantSettings, Attachment, Chat, CliInfo, CodexLimits, Credential, FastkoreChatBinding, FileStorageProvider, FileStorageStatus, Job, Message, ModelCatalog, Project, ProjectAgentPolicy, ProjectChatDefaults, ProjectRole, Run, Settings, TokenActivityReport, Usage, User } from '../shared/types.js';
 import { assistantName, assistantProjectId, defaultAssistantAvatar, defaultAssistantInstructions, sharedChatWaitMessage, specialistFileLimits } from '../shared/types.js';
 import { fastkoreExecutionContext, fastkoreSelectionChatKey, type FastkoreContext } from '../shared/fastkore-context.js';
 import { fastkorePrompt } from './fastkore-prompt.js';
+import { RequestReviews } from './request-review.js';
 import { agentContext, SOURCE_TRUST_INSTRUCTIONS } from './agent-context.js';
 import { DEFAULT_AGENT_INSTRUCTIONS } from '../shared/agent-instructions.js';
 import type { CodexTools } from './codex-tools.js';
@@ -164,6 +166,7 @@ function addUsage(first?: Usage, second?: Usage): Usage | undefined {
 }
 
 export class Workspace {
+  readonly requestReviews: RequestReviews;
   private knowledgeBase?: KnowledgeBase;
   get knowledge() { return this.knowledgeBase ??= new KnowledgeBase(this.store.root); }
   private projectLibrary?: ProjectLibrary;
@@ -208,6 +211,7 @@ export class Workspace {
   cli: CliInfo | null = null;
   // Runs execute in parallel lanes: one concurrent run per executor provider, keyed by run id.
   private active = new Map<string, { run: Run; accountId?: string; cancel: AbortController; task: Promise<void> }>();
+  private reviewSlot = false;
   private readonly steering = new Map<string, SteerTurn>();
   private readonly steeredInstructionEdits = new Set<string>();
   private readonly sendingClarifications = new Map<string, Promise<unknown>>();
@@ -226,6 +230,33 @@ export class Workspace {
   constructor(readonly store: Store, private readonly codex: CodexRunner, readonly files = new FileStorage(), private readonly workerFilesRoot?: string,
     private readonly storageBudget = fileBudget) {
     this.corporate = new CorporateAccess(store, this.isolatedCodex);
+    this.requestReviews = new RequestReviews(store, (rules, prompt, signal) => this.classifyRequest(rules, prompt, signal));
+  }
+  private async classifyRequest(developerInstructions: string, prompt: string, cancel: AbortSignal) {
+    this.executionAllowed();
+    // Let already queued user turns start first. A review occupies one ordinary worker slot.
+    while (this.active.size >= this.executionConcurrency || this.queuedRuns.length) {
+      await delay(1000, undefined, { signal: cancel });
+      this.executionAllowed();
+    }
+    cancel.throwIfAborted();
+    this.reviewSlot = true;
+    let directory: string | undefined;
+    try {
+      this.corporate.profile(undefined);
+      const model = this.store.state.settings.model || undefined;
+      const signal = AbortSignal.any([cancel, AbortSignal.timeout(120_000)]);
+      const { cliPath, info } = await this.requireChatGPT(signal, model);
+      directory = await mkdtemp(path.join(tmpdir(), 'bridge-request-review-'));
+      const result = await this.codex.run({ cliPath, workspace: directory, developerInstructions, prompt, model,
+        expectedAccountId: info.accountId?.split(':')[0], textOnly: true, ephemeral: true, allowWrite: false,
+        executionConcurrency: this.executionConcurrency }, async () => {}, signal);
+      return result.response;
+    } finally {
+      this.reviewSlot = false;
+      this.pump();
+      if (directory) await rm(directory, { recursive: true, force: true });
+    }
   }
   get isolatedCodex() { return this.codex.isolated === true; }
   get workerFilesAvailable() { return this.isolatedCodex && !!this.workerFilesRoot && path.isAbsolute(this.workerFilesRoot); }
@@ -1299,7 +1330,7 @@ export class Workspace {
   private pump() {
     if (!this.started || this.stopping || this.executionDisabled) return;
     // Dispatch the oldest ready job. A chat with an active turn cannot take a second slot.
-    const capacity = this.executionConcurrency;
+    const capacity = this.executionConcurrency - Number(this.reviewSlot);
     const waitingChats = new Set<string>();
     const queuedRuns = this.queuedRuns;
     const deliveringChats = new Set(queuedRuns.filter(run => run.steeringTo).map(run => run.chatId));
@@ -2136,6 +2167,7 @@ export class Workspace {
     clearTimeout(this.fileCleanupRetry);
     clearInterval(this.unusedUploadTimer);
     return this.shutdownPromise = (async () => {
+      await this.requestReviews.stop();
       await this.admissions;
       for (const entry of this.active.values()) entry.cancel.abort();
       await Promise.allSettled([...this.active.values()].map(entry => entry.task));

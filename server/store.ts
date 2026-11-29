@@ -9,6 +9,7 @@ import { DEFAULT_AGENT_INSTRUCTIONS } from '../shared/agent-instructions.js';
 import type { PersonalInstructions, WorkNote } from '../shared/personal-instructions.js';
 import { migrateFastkoreChatBindings } from './fastkore-chat.js';
 import { parseFastkoreContext } from '../shared/fastkore-context.js';
+import { RequestReviewStore } from './request-review-store.js';
 import { AuditJournal, auditPageSize, compareAudit, publishAudit, type AuditCursor, type NewAuditEvent } from './audit-journal.js';
 import { validExecutionConcurrency } from './execution-concurrency.js';
 
@@ -40,6 +41,7 @@ export class Store {
   private closed = false;
   private committed: Rows = new Map();
   private identities = new Map<string, NonNullable<State['externalIdentities']>[number]>();
+  readonly requestReviews: RequestReviewStore;
   private readonly detailedAudit: AuditJournal;
   constructor(readonly root: string) {
     mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -67,6 +69,7 @@ export class Store {
       this.db.exec('CREATE TABLE IF NOT EXISTS personal_instructions (user_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)));');
       this.detailedAudit = new AuditJournal(this.db);
       for (const table of tables) this.db.exec(`CREATE TABLE IF NOT EXISTS ${table} (id TEXT PRIMARY KEY, parent TEXT NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload))); CREATE INDEX IF NOT EXISTS ${table}_parent ON ${table}(parent,position);`);
+      this.requestReviews = new RequestReviewStore(this.db);
       this.db.exec('PRAGMA user_version=2;');
       for (const table of tables) {
         const rows = this.db.prepare(`SELECT id,parent,position,payload FROM ${table}`).all() as (Row & { position: number })[];

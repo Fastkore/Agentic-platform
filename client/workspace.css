@@ -1246,6 +1246,20 @@
 .access-preview-list small > .access-preview-link { display: block; }
 .access-preview-list details > p { margin: 6px 0; }
 @media (max-width: 480px) { .access-preview-list li { grid-template-columns: 1fr; } }
+.request-reviews { display: grid; gap: 14px; }
+.review-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.review-rules summary { cursor: pointer; font-weight: 600; }
+.review-rules > div { display: grid; gap: 8px; padding-block: 12px; }
+.review-rules textarea { width: 100%; resize: vertical; }
+.review-rules .primary { justify-self: start; }
+.review-case { border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+.review-case > div { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 10px; }
+.review-case small, .review-mark { color: var(--text-muted); }
+.review-rule-text, .review-case p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-toolbar .settings-select { max-width: 100%; }
+.workspace-dialog.review-chat-dialog { width: min(800px, calc(100vw - 24px)); }
+.review-chat-history { display: grid; gap: 12px; padding-block: 10px; }
+.review-chat-history [data-review-target] { border: 1px solid var(--focus-border); border-radius: 8px; scroll-margin-top: 62px; }
 .team-access-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 label.active-status-chip {
   display: inline-flex; align-items: center; flex: none; gap: 7px; margin: 0; padding: 5px 10px;
