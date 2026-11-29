@@ -153,7 +153,7 @@ export function RequestReviewsPanel({ request, renderHistory }: { request: Reque
     [error, setError] = useState('');
   const [dialogue, setDialogue] = useState<string>();
   const [result, setResult] = useState<{ query: string; report: ReviewReport }>();
-  const query = new URLSearchParams({ days, author: employee, offset: String(offset) }).toString();
+  const query = new URLSearchParams({ days, ...(employee ? { author: employee } : {}), offset: String(offset) }).toString();
   const data = result?.query === query ? result.report : undefined;
   useEffect(() => {
     const controller = new AbortController();

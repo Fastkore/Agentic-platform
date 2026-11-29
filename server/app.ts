@@ -530,7 +530,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   const reviewPeriod = { type: 'integer', enum: [...reviewDays] };
   const reviewDecision = { enum: Object.keys(reviewDecisions) };
   app.get<{ Querystring: { days?: string; author?: string; offset?: string } }>(reviewPath, {
-    schema: { querystring: object({ days: { enum: reviewDays.map(String) }, author: string(100), offset: { type: 'string', pattern: '^[0-9]{1,7}$' } }) },
+    schema: { querystring: object({ days: { enum: reviewDays.map(String) }, author: { type: 'string', maxLength: 100 }, offset: { type: 'string', pattern: '^[0-9]{1,7}$' } }) },
   }, request => {
     settingsAdmin(request);
     const { days = '7', author, offset = '0' } = request.query;

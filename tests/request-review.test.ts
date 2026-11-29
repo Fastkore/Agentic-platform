@@ -51,6 +51,9 @@ test('custom review rules classify the actual author, survive reload, and link t
     f.workspace.store.state.assistant!.chats.push(personal);
     await f.workspace.store.save();
     assert.equal((await f.req('GET', path, f.token)).statusCode, 403);
+    const unfiltered = await f.req('GET', path + '?days=7&author=&offset=0', f.admin);
+    assert.equal(unfiltered.statusCode, 200, unfiltered.body);
+    assert.equal(unfiltered.json<ReviewReport>().settings.intervalMinutes, 0);
     assert.equal((await f.req('POST', path + '/scan', f.token, { days: 1 })).statusCode, 403);
     assert.equal((await f.req('POST', path + '/scan', f.admin, { days: 1 })).statusCode, 400);
     const settings = { instruction: 'Отмечай запросы на чертежи изделия', intervalMinutes: 0, revision: 0 };
