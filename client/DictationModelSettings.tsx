@@ -4,7 +4,7 @@ import type { DictationModelId, DictationModels } from '../shared/types';
 import { SettingsSpinner } from './SettingsSpinner';
 
 const endpoint = '/api/dictation/models';
-const labels: Record<DictationModelId, string> = { turbo: 'Быстро', quality: 'Точнее' };
+const labels: Record<DictationModelId, string> = { turbo: 'Whisper · Быстро', quality: 'Whisper · Точнее', 'gigaam-v4': 'GigaAM · Русский и английский' };
 
 export function DictationModelSettings({ request }: { request: <T>(url: string, init?: RequestInit) => Promise<T> }) {
   const [state, setState] = useState<DictationModels | null>(null);

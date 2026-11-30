@@ -1,0 +1,10 @@
+# Apply after compose.frida.yaml. Docker does not request an NVIDIA runtime in CPU mode.
+services:
+  frida:
+    gpus: !reset []
+    environment:
+      FRIDA_DEVICE: cpu
+      CUDA_VISIBLE_DEVICES: "-1"
+      NVIDIA_VISIBLE_DEVICES: void
+      OMP_NUM_THREADS: ${FRIDA_CPU_THREADS:-6}
+      MKL_NUM_THREADS: ${FRIDA_CPU_THREADS:-6}

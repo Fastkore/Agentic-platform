@@ -332,7 +332,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   const secureRequest = (r: FastifyRequest) => {
     if (!publicOrigin || r.protocol !== 'https' || r.headers.host !== new URL(publicOrigin).host) throw new BridgeError('Для входа Fastkore требуется настроенный HTTPS-адрес.', 403);
   };
-  const app = Fastify({ logger: false, bodyLimit: 128_000, requestTimeout: 60_000, trustProxy: trustedProxies.length ? trustedProxies : false,
+  const app = Fastify({ logger: false, bodyLimit: 128_000, requestTimeout: 60_000, pluginTimeout: 60_000, trustProxy: trustedProxies.length ? trustedProxies : false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false } } });
   app.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer').header('X-Frame-Options', 'DENY')
@@ -800,6 +800,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   knowledgeRoutes(app, workspace.knowledge, settingsAdmin, uploads);
   const library = workspace.library;
   libraryRoutes(app, { registry: library.registry, policy: library.policy, reader: library.reader,
+    semanticStatus: () => library.semanticStatus(), setSemanticEnabled: (enabled, device) => library.setSemanticEnabled(enabled, device),
     actor: request => {
       const { user, credential } = principal(request);
       return { id: user.id, admin: user.role === 'admin', credentialId: credential.id };
@@ -898,7 +899,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
     return dictation ? dictation.models() : null;
   });
   app.post<{ Params: { id: DictationModelId; action: 'download' | 'select' } }>('/api/dictation/models/:id/:action', {
-    schema: { params: object({ id: { enum: ['turbo', 'quality'] }, action: { enum: ['download', 'select'] } }, ['id', 'action']) },
+    schema: { params: object({ id: { enum: ['turbo', 'quality', 'gigaam-v4'] }, action: { enum: ['download', 'select'] } }, ['id', 'action']) },
   }, async request => {
     admin(request);
     if (!dictation) throw new BridgeError('Сервис распознавания речи не настроен.', 503);

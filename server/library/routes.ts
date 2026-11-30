@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { externalProviders, type ExternalProvider, type ExternalSelection, libraryActions, type LibraryAction, type LibraryClassification, type LibraryProfile, type OutputPolicy } from '../../shared/library.js';
 import { BridgeError } from '../store.js';
+import { fridaDevices, type FridaDevice, type LibrarySemanticStatus } from '../../shared/library.js';
 import type { LibraryPolicy } from './policy.js';
 import type { LibraryReader } from './reader.js';
 import type { DriveKeys } from './drive-auth.js';
@@ -8,6 +9,8 @@ import type { StorageInput } from './blob-store.js';
 import { notFound, type LibraryActor, type LibraryRegistry } from './registry.js';
 
 export interface LibraryRouteDeps {
+  semanticStatus: () => Promise<LibrarySemanticStatus>;
+  setSemanticEnabled: (enabled: boolean, device?: FridaDevice) => Promise<void>;
   registry: LibraryRegistry; policy: LibraryPolicy; reader: LibraryReader;
   actor: (request: FastifyRequest) => LibraryActor;
 }
@@ -35,6 +38,12 @@ export function libraryRoutes(app: FastifyInstance, deps: LibraryRouteDeps) {
   };
 
   app.get(base + '/storage', async request => { admin(request); return registry.storageStatus(); });
+  app.get(base + '/semantic', async request => { admin(request); return deps.semanticStatus(); });
+  app.put<{Body:{enabled:boolean; device?:FridaDevice}}>(base + '/semantic', {schema:{body:obj({enabled:{type:'boolean'},device:{enum:fridaDevices}},['enabled'])}}, async request => {
+    admin(request);
+    await deps.setSemanticEnabled(request.body.enabled, request.body.device);
+    return deps.semanticStatus();
+  });
   app.post(base + '/storage/check', async request => {
     admin(request);
     if (!registry.storage.store) throw new BridgeError(registry.storage.problem ?? 'Хранилище библиотеки не настроено.', 503);

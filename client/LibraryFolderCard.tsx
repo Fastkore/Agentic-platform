@@ -24,7 +24,7 @@ export function folderLine(folder: LibraryFolderSummary) {
   if (folder.current) {
     parts.push(`${formatFileCount(folder.current.files)} · ${formatBytes(folder.current.bytes)}`);
     const without = folder.current.unsupported + folder.current.errors;
-    if (without) parts.push(`без поиска ${without}`);
+    if (without) parts.push(`без текстового поиска ${without}`);
     if (folder.updatedAt) parts.push('обновлено ' + date(folder.updatedAt));
   } else if (folder.external?.preparingFiles !== undefined) {
     parts.push(`${formatFileCount(folder.external.preparingFiles)} · подготовка к поиску`);
@@ -126,7 +126,7 @@ export function LibraryFolderCard({ request, folder, isAdmin, reload, openAccoun
         {folder.current && <button type="button" className="secondary" aria-expanded={!!tree} disabled={pending} onClick={() => tree ? setView(undefined) : void act(() => browse(''))}>
           <Folder size={16} aria-hidden="true" />Файлы</button>}
         {!!folder.current && folder.current.unsupported + folder.current.errors > 0 && <button type="button" className="secondary" disabled={pending}
-          aria-expanded={!!problems && !problems.failed} onClick={() => problems && !problems.failed ? setView(undefined) : void showProblems(false)}><ListX size={16} aria-hidden="true" />Файлы без поиска</button>}
+          aria-expanded={!!problems && !problems.failed} onClick={() => problems && !problems.failed ? setView(undefined) : void showProblems(false)}><ListX size={16} aria-hidden="true" />Файлы без текстового поиска</button>}
         {folder.failed && !folder.operation && <button type="button" className="secondary" disabled={pending}
           aria-expanded={!!problems?.failed} onClick={() => problems?.failed ? setView(undefined) : void showProblems(true)}><ListX size={16} aria-hidden="true" />Что не обработано</button>}
         {(folder.canUpload || folder.external && canManage) && !preparing && !folder.operation && (folder.failed || folder.current?.errors) ? <button type="button" className="secondary" disabled={pending}

@@ -133,3 +133,11 @@ export function suspiciousSecret(text: string) {
 export const documentExclusions = ['.git/', '.svn/', '*.tmp', '*.temp', '~$*', '*.swp', 'Thumbs.db', '.DS_Store', 'desktop.ini',
   '.env', '.env.*', '*.pfx', '*.p12', '*.pem', '*.key', 'id_rsa*', 'id_ed25519*', '*.kdbx'];
 export const profileExclusions = (profile: LibraryProfile) => profile === 'code' ? defaultExclusions : documentExclusions;
+export const fridaDevices = ['auto', 'cpu', 'cuda'] as const;
+export type FridaDevice = typeof fridaDevices[number];
+export interface LibrarySemanticStatus {
+  configured: boolean;
+  enabled: boolean;
+  device: FridaDevice;
+  cudaAvailable?: boolean;
+}

@@ -4,6 +4,7 @@ import type { CodexToolDefinition, CodexTools, CodexToolResult } from '../codex-
 import { BridgeError, redact } from '../store.js';
 import type { LibraryPolicy, RunLibraryScope, ScopeEntry } from './policy.js';
 import type { LibraryReader, SearchTarget } from './reader.js';
+import type { SemanticLibrary } from './semantic.js';
 import type { LibraryRegistry } from './registry.js';
 
 const folderArg = { type: 'string', description: 'ID папки из library_list' };
@@ -29,6 +30,7 @@ const shareTool: CodexToolDefinition = {
 export const libraryToolNames = new Set([...definitions, shareTool].map(d => d.name));
 
 export interface LibraryToolContext {
+  semantic?: SemanticLibrary;
   registry: LibraryRegistry; policy: LibraryPolicy; reader: LibraryReader; runId: string; userId: string; scope: RunLibraryScope;
   /** Trusted job check (session, role, cancellation). */
   authorize: () => void;
@@ -86,7 +88,12 @@ export function withLibrary(other: CodexTools | undefined, ctx: LibraryToolConte
   const canShare = (e: ScopeEntry) => registry.external.publicLinkPolicy(e.folderId, e.classification, e.outputPolicy)?.allowed && policy.stillAllowed(scope, e);
   const sharingAvailable = scope.entries.every(e => e.classification === 'shared') && scope.entries.some(canShare);
   return {
-    definitions: [...(other?.definitions ?? []), ...definitions, ...(sharingAvailable ? [shareTool] : [])],
+    definitions: [...(other?.definitions ?? []), ...definitions.map(d => {
+      if (!ctx.semantic || d.name !== 'library_search') return d;
+      const properties = d.inputSchema.properties as Record<string, unknown>;
+      return { ...d, description: d.description + ' Для вопроса своими словами или поиска страницы в скане используй mode=semantic (FRIDA). Номер страницы указывает на источник; сходство само по себе не подтверждает ответ.',
+        inputSchema: { ...d.inputSchema, properties: { ...properties, mode: { enum: ['exact','fulltext','files','semantic'] } } } };
+    }), ...(sharingAvailable ? [shareTool] : [])],
     async call(name, args, signal) {
       if (!libraryToolNames.has(name)) return other ? other.call(name, args, signal) : fail('Инструмент недоступен.');
       try {
@@ -101,7 +108,7 @@ export function withLibrary(other: CodexTools | undefined, ctx: LibraryToolConte
             return { folder: e.folderId, name: e.name, description: e.description || undefined, kind: e.profile === 'code' ? 'исходники' : 'документы',
               publicFileLinks: sharingAvailable && canShare(e) || undefined,
               files: e.paths?.length ?? state?.total_files, indexed: state?.indexed_files, withoutSearch: state ? state.unsupported_files + state.extraction_errors : undefined,
-              partialCoverage: state?.coverage_accepted_by || state?.extraction_errors ? 'Часть файлов не обработана: поиск по ним невозможен, учитывай это в выводах' : undefined,
+              partialCoverage: state?.coverage_accepted_by || state?.extraction_errors ? 'Текстовый индекс содержит только часть файлов.' : undefined,
               access: e.paths ? 'Доступна часть файлов папки' : undefined,
               output: e.outputPolicy === 'explanation_only' ? 'Только объяснение, без цитирования исходного текста' : 'Короткие цитаты разрешены' };
           }) });
@@ -117,7 +124,7 @@ export function withLibrary(other: CodexTools | undefined, ctx: LibraryToolConte
         }
         if (name === 'library_search') {
           const candidates = input.folder === undefined ? scope.entries.filter(e => policy.stillAllowed(scope, e)).map(target) : [target(entry(input.folder))];
-          const mode = input.mode === 'fulltext' || input.mode === 'files' ? input.mode : 'exact';
+          const mode = input.mode === 'fulltext' || input.mode === 'files' || input.mode === 'semantic' ? input.mode : 'exact';
           const list: typeof candidates = [], unavailable: string[] = [];
           for (const candidate of candidates) {
             try {
@@ -131,15 +138,23 @@ export function withLibrary(other: CodexTools | undefined, ctx: LibraryToolConte
           ctx.authorize(); signal.throwIfAborted();
           for (const t of list) { entry(t.folderId); log.consulted.add(t.folderId); }
           const query = String(input.query ?? '').trim();
-          const result = reader.search(list, query, { mode, pathPrefix: typeof input.pathPrefix === 'string' ? input.pathPrefix : undefined,
-            caseSensitive: input.caseSensitive === true, offset: typeof input.cursor === 'number' ? input.cursor : 0 });
+          const prefix = typeof input.pathPrefix === 'string' ? input.pathPrefix : '';
+          const offset = typeof input.cursor === 'number' ? input.cursor : 0;
+          if (mode === 'semantic' && !ctx.semantic) return fail('Поиск FRIDA не настроен.');
+          const result = mode === 'semantic' ? await ctx.semantic!.search(list, query, prefix, offset, signal)
+            : reader.search(list, query, { mode, pathPrefix:prefix, caseSensitive:input.caseSensitive===true, offset });
+          if (mode === 'semantic') {
+            ctx.authorize(); signal.throwIfAborted();
+            for (const t of list) entry(t.folderId);
+          }
           auditAccess('library.tool.search', ctx.runId, { mode, matches: String(result.hits.length),
             ...(mode === 'exact' && { queryDigest: createHash('sha256').update(query).digest('hex') }) });
           const byFolder = new Map(list.map(t => [t.folderId, t.entry]));
-          for (const hit of result.hits) if (mode !== 'files') log.record(hit.text);
+          for (const hit of result.hits) if (mode !== 'files' && hit.text) log.record(hit.text);
           return respond({ unavailableFolders: unavailable.length ? unavailable : undefined, matches: result.hits.map(hit => ({ ...basis(byFolder.get(hit.folderId)!, hit.path, hit.line, undefined, hit.section), fileId: hit.fileId,
-            folderId: hit.folderId, source: registry.external.link(byFolder.get(hit.folderId)!.stateId, hit.path), text: mode === 'files' ? undefined : hit.text })), next: result.next, filesMatched: result.filesMatched,
-            note: result.limited ? 'Совпадений слишком много, показана часть: уточни запрос или укажи pathPrefix.' : undefined });
+            folderId: hit.folderId, source: registry.external.link(byFolder.get(hit.folderId)!.stateId, hit.path), page: hit.page, score:hit.score,
+            text: mode === 'files' ? undefined : hit.text || undefined })), next: result.next, filesMatched: result.filesMatched,
+            note: 'note' in result ? result.note : result.limited ? 'Совпадений слишком много, показана часть: уточни запрос или укажи pathPrefix.' : undefined });
         }
         const found = entry(input.folder);
         const file = typeof input.fileId === 'string' ? registry.file(found.stateId, input.fileId) : typeof input.path === 'string' ? reader.fileByPath(found.stateId, input.path) : undefined;

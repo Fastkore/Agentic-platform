@@ -1,0 +1,44 @@
+# Optional GPU dictation for the local Agent Platform stack.
+services:
+  app:
+    environment:
+      BRIDGE_DICTATION_URL: http://dictation:8000/transcriptions
+  dictation:
+    build:
+      context: .
+      dockerfile: deploy/gpu-dictation.Dockerfile
+      additional_contexts:
+        whisper_app: ${BRIDGE_WHISPER_SOURCE:-../Whisper}/app
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    cpus: 2
+    mem_limit: 6g
+    gpus: all
+    environment:
+      DEVICE: cuda
+      COMPUTE_TYPE: float16
+      OMP_NUM_THREADS: "2"
+      STORAGE_DIR: /dictation
+      HF_HOME: /dictation/huggingface
+      XDG_CACHE_HOME: /dictation/cache
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - 'mkdir -p "$$XDG_CACHE_HOME/torch/kernels"; export API_TOKEN="$$(cat /run/dictation/token)"; exec python -m uvicorn dictation_service:app --host 0.0.0.0 --port 8000 --no-access-log'
+    volumes:
+      - ./private/dictation:/run/dictation:ro
+      - dictation_storage:/dictation
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+volumes:
+  dictation_storage:

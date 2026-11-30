@@ -5,7 +5,7 @@ import { contentKey, type LibraryFile, type LibraryRegistry } from './registry.j
 
 /** A content state of one folder the caller is already authorized to read; `allow` limits a grant to listed paths. */
 export interface SearchTarget { stateId: string; folderId: string; allow?: ReadonlySet<string> }
-export interface SearchHit { folderId: string; fileId: string; path: string; line?: number; section?: string; text: string }
+export interface SearchHit { folderId: string; fileId: string; path: string; line?: number; section?: string; page?: number; score?: number; text: string }
 const maxLineChars = 2000;
 const quote = (value: string) => '"' + value.replaceAll('"', '""') + '"';
 /** Trigrams of one term, all required: the candidate condition for the position-less trigram index. Candidates are verified line by line. */

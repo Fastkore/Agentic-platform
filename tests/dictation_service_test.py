@@ -3,9 +3,10 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from dictation_service import DictationService, REQUIRED_FILES, get_settings
+from dictation_service import DictationService, GIGAAM_FILES, REQUIRED_FILES, get_settings
 
 
 class DictationModelsTest(unittest.IsolatedAsyncioTestCase):
@@ -17,7 +18,7 @@ class DictationModelsTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(config.stop)
         get_settings.cache_clear()
         self.addCleanup(get_settings.cache_clear)
-        with patch("dictation_service.WhisperAsr"):
+        with patch("dictation_service.DictationWhisper"):
             self.service = DictationService()
 
     @staticmethod
@@ -46,6 +47,30 @@ class DictationModelsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args for call in warm.call_args_list], [("turbo",), ("quality",)])
         self.assertEqual(self.service.active, "quality")
         self.assertEqual(json.loads(self.service.selection.read_text(encoding="utf-8")), {"model": "quality"})
+
+    async def test_gigaam_requires_vad_and_tokenizers_before_selection(self):
+        with patch("dictation_service.find_spec", return_value=object()):
+            service = DictationService()
+        model_dir = service.path("gigaam-v4")
+        model_dir.mkdir()
+        for name in GIGAAM_FILES:
+            if name != "vad.ckpt":
+                (model_dir / name).touch()
+        self.assertFalse(service.status()["models"][-1]["installed"])
+        (model_dir / "vad.ckpt").touch()
+        service.persist("gigaam-v4")
+        with patch.object(service, "warm") as warm:
+            await service.preload()
+        warm.assert_called_once_with("gigaam-v4")
+        self.assertEqual(service.active, "gigaam-v4")
+
+    async def test_gigaam_returns_formatted_speech_from_every_segment(self):
+        self.service.gigaam = Mock()
+        self.service.vad = Mock()
+        segments = [SimpleNamespace(text=" Первая фраза."), SimpleNamespace(text="Вторая фраза. ")]
+        self.service.gigaam.transcribe_longform.return_value = {"e2e": SimpleNamespace(segments=segments)}
+        self.assertEqual(self.service.recognize(b"audio", "gigaam-v4"), "Первая фраза. Вторая фраза.")
+        self.assertEqual(self.service.gigaam.transcribe_longform.call_args.kwargs["vad"], self.service.vad.speech_probs)
 
 
 if __name__ == "__main__":

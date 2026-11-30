@@ -1,0 +1,35 @@
+services:
+  app:
+    environment:
+      BRIDGE_LIBRARY_FRIDA_URL: http://frida:8000
+      BRIDGE_LIBRARY_FRIDA_DEFAULT_ENABLED: ${BRIDGE_LIBRARY_FRIDA_DEFAULT_ENABLED:-0}
+    networks:
+      default: {}
+      frida: {}
+  frida:
+    build:
+      context: .
+      dockerfile: deploy/frida.Dockerfile
+    networks: [frida]
+    gpus: all
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ${FRIDA_MODEL_DIR:?Set FRIDA_MODEL_DIR to the local FRIDA-Embeddings-V2-2B snapshot}:/model:ro
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=256m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health',timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      start_period: 4m
+      retries: 4
+networks:
+  frida:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${BRIDGE_FRIDA_SUBNET:-10.233.244.16/28}

@@ -11,6 +11,20 @@ $stack = @('compose', '-p', 'agentic-platformin',
     '-f', 'compose.yaml', '-f', 'compose.codex.yaml', '-f', 'compose.sso.yaml',
     '-f', 'compose.fastkore-cli-worker.yaml', '-f', 'compose.minio.yaml', '-f', 'compose.library.yaml', '-f', 'compose.freecad.yaml')
 $cli = @('compose', '-p', 'fastkore-cli', '-f', 'deploy/compose.fastkore-cli-pilot.yaml')
+$gpuDictation = $env:BRIDGE_DICTATION_URL -eq 'http://dictation:8000/transcriptions' -or
+    (!$env:BRIDGE_DICTATION_URL -and (Test-Path -LiteralPath '.env') -and
+     (Select-String -LiteralPath '.env' -Pattern '^\s*BRIDGE_DICTATION_URL\s*=\s*http://dictation:8000/transcriptions\s*$' -Quiet))
+if ($gpuDictation) { $stack += @('-f', 'compose.dictation-gpu.yaml') }
+$fridaEnabled = $env:FRIDA_MODEL_DIR -or ((Test-Path -LiteralPath '.env') -and (Select-String -LiteralPath '.env' -Pattern '^\s*FRIDA_MODEL_DIR\s*=\s*[^\s#]+' -Quiet))
+if ($fridaEnabled) {
+    $stack += @('-f', 'compose.frida.yaml')
+    $device = $env:FRIDA_DEVICE
+    if (!$device -and (Test-Path -LiteralPath '.env')) {
+        $setting = Select-String -LiteralPath '.env' -Pattern '^\s*FRIDA_DEVICE\s*=\s*(cpu|cuda)\s*(?:#.*)?$' | Select-Object -Last 1
+        if ($setting) { $device = $setting.Matches[0].Groups[1].Value }
+    }
+    if ($device -eq 'cpu') { $stack += @('-f', 'compose.frida-cpu.yaml') }
+}
 $buildStack = $stack
 if ($BuildContext) {
     $contextPath = (Resolve-Path -LiteralPath $BuildContext).Path
@@ -38,6 +52,14 @@ try {
     Invoke-Docker @stack config --quiet
     Invoke-Docker @cli config --quiet
     Invoke-Docker @buildStack build app codex freecad
+    if ($gpuDictation) {
+        Invoke-Docker @stack build dictation
+        Invoke-Docker @stack up -d --no-deps --no-build --wait --wait-timeout 120 dictation
+    }
+    if ($fridaEnabled) {
+        Invoke-Docker @stack build frida
+        Invoke-Docker @stack up -d --no-deps --no-build frida
+    }
     Invoke-Docker @cli build cli
 
     $activeJobs = @'

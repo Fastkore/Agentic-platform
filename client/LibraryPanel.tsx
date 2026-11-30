@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, useId } from 'react';
-import { ArrowLeft, ChevronLeft, Cloud, Database, Folder, FolderOpen, HardDrive, Users, UserPlus, Layers, Plus, RefreshCw, Save, Settings2, Trash2, X } from 'lucide-react';
-import type { LibraryFolderSummary, LibraryProfile, OutputPolicy } from '../shared/library';
+import { ArrowLeft, ChevronLeft, Cloud, Database, Folder, FolderOpen, HardDrive, Users, UserPlus, Layers, Plus, RefreshCw, Save, Search, Settings2, Trash2, X } from 'lucide-react';
+import type { FridaDevice, LibraryFolderSummary, LibraryProfile, LibrarySemanticStatus, OutputPolicy } from '../shared/library';
 import { externalLabels, type DriveAccount, type ExternalProvider, type ExternalSelection } from '../shared/library';
 import { LibraryStorageSetup, type StorageStatus } from './LibraryStorageSetup';
 import { ExternalLibraryPicker, driveSessionExpired } from './ExternalLibraryPicker';
 import { ActiveStatusChip } from './ActiveStatusChip';
 import { SettingsSpinner } from './SettingsSpinner';
+import { PermissionSwitch } from './PermissionSwitch';
 import { SettingsTabStrip } from './SettingsTabs';
 import { DriveProviderIcon } from './DriveProviderIcon';
 import { PlatformIcon } from './PlatformIcon';
@@ -76,7 +77,53 @@ export function libraryTabCounts(folders: LibraryFolderSummary[]) {
   const external = folders.filter(folder => folder.external).length;
   return { s3: folders.length - external, external };
 }
-const adminLibraryTabs = [...libraryTabs, ['accounts', 'Аккаунты', Users], ['storage', 'MinIO / S3', HardDrive]] as const;
+const adminLibraryTabs = [...libraryTabs, ['accounts', 'Аккаунты', Users], ['storage', 'MinIO / S3', HardDrive], ['search', 'Поиск', Search]] as const;
+function LibrarySearchSettings({request}: {request: Request}) {
+  const [status, setStatus] = useState<LibrarySemanticStatus>();
+  const deviceId = useId();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const endpoint = '/api/library/semantic';
+  useEffect(() => {
+    let active = true;
+    request<LibrarySemanticStatus>(endpoint).then(value => { if (active) setStatus(value); })
+      .catch(e => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, [request]);
+  async function change(enabled: boolean, device?: FridaDevice) {
+    setPending(true); setError('');
+    try {
+      setStatus(await request<LibrarySemanticStatus>(endpoint, {method:'PUT',body:JSON.stringify({enabled,device})}));
+    } catch (e) {
+      setError((e as Error).message);
+      try { setStatus(await request<LibrarySemanticStatus>(endpoint)); } catch { /* Show the operation error. */ }
+    } finally { setPending(false); }
+  }
+  return <>
+    {status ? <>
+      <label className="library-storage-row"><strong>Семантический поиск FRIDA</strong>
+        <PermissionSwitch name="Семантический поиск FRIDA" checked={status.enabled}
+          disabled={pending || !status.configured} onChange={enabled => void change(enabled)} />
+      </label>
+      <p className="help">{status.configured ? 'Поиск по смыслу в тексте и на страницах PDF. При включении индекс обновляется в фоне.' : 'Для включения подключите сервис FRIDA к Библиотеке.'}</p>
+      {status.configured && <>
+        <div className="library-storage-row">
+          <label htmlFor={deviceId}>Устройство для индексации и поиска</label>
+          <Select id={deviceId} label="Устройство для индексации и поиска" className="settings-select"
+            options={[
+              {value:'auto',label:'Автоматически'},
+              {value:'cuda',label:status.cudaAvailable === false ? 'GPU недоступна' : 'GPU',disabled:status.cudaAvailable !== true},
+              {value:'cpu',label:'CPU'},
+            ]} value={status.device} disabled={pending}
+            onChange={device => void change(status.enabled, device as FridaDevice)} />
+        </div>
+        {(status.device === 'cpu' || status.device === 'auto' && status.cudaAvailable === false) &&
+          <p className="help">Ориентир для CPU — около 7 минут на 6 страниц сканов на Xeon с шестью потоками. Время зависит от процессора и страниц.</p>}
+      </>}
+    </> : !error && <SettingsSpinner label="Загрузка настроек поиска…" />}
+    {error && <p className="inline-error" role="alert">{error}</p>}
+  </>;
+}
 export function LibraryToolbar({ kind, search, setSearch, creating, toggleCreate, pending }: {
   kind: LibraryKind; search: string; setSearch: (value: string) => void; creating: boolean; toggleCreate?: () => void; pending: boolean;
 }) {
@@ -178,7 +225,7 @@ export function LibraryPanel({ request, isAdmin, initialAccountsProvider }: { re
   const [folderSearch, setFolderSearch] = useState('');
   const [projectSearch, setProjectSearch] = useState('');
   const tabId = useId();
-  const [tab, setTab] = useState<LibraryKind | 'accounts' | 'storage'>(initialAccountsProvider ? 'accounts' : 's3');
+  const [tab, setTab] = useState<LibraryKind | 'accounts' | 'storage' | 'search'>(initialAccountsProvider ? 'accounts' : 's3');
   const [creating, setCreating] = useState<LibraryKind>();
   const [accounts, setAccounts] = useState<DriveAccount[]>();
   const [addAccount, setAddAccount] = useState(false);
@@ -363,6 +410,9 @@ export function LibraryPanel({ request, isAdmin, initialAccountsProvider }: { re
           }} />
         </div>
       </WorkspaceDialog>}
+    </section>}
+    {tab === 'search' && isAdmin && <section className="library-storage" role="tabpanel" id={tabId + tab + '-panel'} aria-labelledby={tabId + tab}>
+      <LibrarySearchSettings request={request} />
     </section>}
     {tab === 'storage' && isAdmin && <section className="library-storage" role="tabpanel" id={tabId + tab + '-panel'} aria-labelledby={tabId + tab}>
       {storage ? <>

@@ -1,11 +1,12 @@
-"""Local Whisper service for Agent Platform, using the installed Faster Whisper environment."""
+"""Local dictation service for Agent Platform."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-import os
+import sys
+from importlib.util import find_spec
 import tempfile
 import wave
 from contextlib import asynccontextmanager
@@ -18,15 +19,26 @@ from app.auth import verify_api_token
 from app.config import get_settings
 from faster_whisper.utils import download_model
 
-ModelId = Literal["turbo", "quality"]
-CATALOG = {"turbo": "large-v3-turbo", "quality": "large-v3"}
+ModelId = Literal["turbo", "quality", "gigaam-v4"]
+CATALOG = {"turbo": "large-v3-turbo", "quality": "large-v3", "gigaam-v4": "GigaAM-v4 RNN-T"}
 REQUIRED_FILES = ("config.json", "model.bin", "tokenizer.json")
+GIGAAM_FILES = ("v4_rnnt.ckpt", "vad.ckpt", "v4_rnnt_e2e_tokenizer.model", "v4_rnnt_raw_tokenizer.model")
 MAX_AUDIO = 44 + 62 * 16_000 * 2
 logger = logging.getLogger(__name__)
 
 
-def installed(path: Path) -> bool:
-    return all((path / name).is_file() for name in REQUIRED_FILES)
+def installed(path: Path, model_id: str = "quality") -> bool:
+    files = GIGAAM_FILES if model_id == "gigaam-v4" else REQUIRED_FILES
+    return all((path / name).is_file() for name in files)
+
+
+class DictationWhisper(WhisperAsr):
+    def _resolve_device(self) -> str:
+        # The Windows Whisper host checks for cuDNN DLLs. The GPU image ships Linux libraries.
+        if sys.platform == "linux" and self.settings.device == "cuda":
+            import torch
+            return "cuda" if torch.cuda.is_available() else "cpu"
+        return super()._resolve_device()
 
 
 def require_platform(authorization: str | None = Header(default=None)) -> None:
@@ -41,7 +53,12 @@ class DictationService:
         self.models = self.root / "models"
         self.selection = self.root / "selected-model.json"
         self.models.mkdir(parents=True, exist_ok=True)
-        self.asr = WhisperAsr(self.settings)
+        self.asr = DictationWhisper(self.settings)
+        self.gigaam = None
+        self.vad = None
+        self.catalog = dict(CATALOG)
+        if find_spec("gigaam") is None:
+            del self.catalog["gigaam-v4"]
         self.active: str | None = None
         self.loading: str | None = None
         self.downloading: str | None = None
@@ -54,7 +71,7 @@ class DictationService:
             configured = Path(self.settings.whisper_model)
             if installed(configured):
                 return configured
-        return self.models / CATALOG[model_id]
+        return self.models / ("gigaam-v4" if model_id == "gigaam-v4" else CATALOG[model_id])
 
     def status(self) -> dict:
         return {
@@ -63,8 +80,8 @@ class DictationService:
             "downloading": self.downloading,
             "error": self.error,
             "models": [
-                {"id": model_id, "name": CATALOG[model_id], "installed": installed(self.path(model_id))}
-                for model_id in CATALOG
+                {"id": model_id, "name": name, "installed": installed(self.path(model_id), model_id)}
+                for model_id, name in self.catalog.items()
             ],
         }
 
@@ -74,12 +91,22 @@ class DictationService:
         task.add_done_callback(self.tasks.discard)
 
     def warm(self, model_id: str) -> None:
+        self.gigaam = self.vad = None
+        self.asr.unload()
+        if model_id == "gigaam-v4":
+            import gigaam
+            root = str(self.path(model_id))
+            self.gigaam = gigaam.load_model("v4_rnnt", download_root=root, device=self.settings.device)
+            self.vad = gigaam.load_model("vad", download_root=root, device=self.settings.device)
         with tempfile.TemporaryDirectory(dir=self.root) as directory:
             path = Path(directory) / "warmup.wav"
             with wave.open(str(path), "wb") as wav:
                 wav.setparams((1, 2, 16_000, 0, "NONE", ""))
                 wav.writeframes(bytes(32_000))
-            self.asr.transcribe_chunks(path, language="ru", progress_callback=None, model_name=str(self.path(model_id)))
+            if model_id == "gigaam-v4":
+                self.gigaam.transcribe(str(path))
+            else:
+                self.asr.transcribe_chunks(path, language="ru", progress_callback=None, model_name=str(self.path(model_id)))
 
     def persist(self, model_id: str) -> None:
         temporary = self.selection.with_suffix(".tmp")
@@ -94,6 +121,7 @@ class DictationService:
                     await asyncio.to_thread(self.warm, model_id)
                     self.persist(model_id)
                     self.active = model_id
+                    self.error = None
                 except Exception:
                     logger.exception("Could not load selected dictation model")
                     self.active = None
@@ -112,10 +140,10 @@ class DictationService:
             preferred = json.loads(self.selection.read_text(encoding="utf-8")).get("model")
         except (OSError, ValueError, AttributeError):
             preferred = None
-        order = [preferred] if isinstance(preferred, str) and preferred in CATALOG else []
-        order.extend(model_id for model_id in ("quality", "turbo") if model_id not in order)
+        order = [preferred] if isinstance(preferred, str) and preferred in self.catalog else []
+        order.extend(model_id for model_id in ("quality", "turbo", "gigaam-v4") if model_id in self.catalog and model_id not in order)
         for model_id in order:
-            if installed(self.path(model_id)):
+            if installed(self.path(model_id), model_id):
                 self.loading = model_id
                 await self.activate(model_id)
                 if self.active:
@@ -125,9 +153,14 @@ class DictationService:
         target = self.path(model_id)
         with tempfile.TemporaryDirectory(dir=self.models) as directory:
             stage = Path(directory) / "model"
-            download_model(CATALOG[model_id], output_dir=str(stage))
-            if not installed(stage):
-                raise RuntimeError("Incomplete Faster Whisper download")
+            if model_id == "gigaam-v4":
+                import gigaam
+                for checkpoint in ("v4_rnnt", "vad"):
+                    gigaam.load_model(checkpoint, download_root=str(stage), device="cpu")
+            else:
+                download_model(CATALOG[model_id], output_dir=str(stage))
+            if not installed(stage, model_id):
+                raise RuntimeError("Incomplete dictation model download")
             stage.replace(target)
 
     async def download(self, model_id: str) -> None:
@@ -135,7 +168,7 @@ class DictationService:
             await asyncio.to_thread(self.fetch_model, model_id)
         except Exception:
             logger.exception("Could not download dictation model")
-            self.error = "Не удалось скачать модель. Проверьте доступ сервера к Hugging Face и свободное место."
+            self.error = "Не удалось скачать модель. Проверьте соединение сервера и свободное место."
         finally:
             self.downloading = None
 
@@ -143,6 +176,9 @@ class DictationService:
         with tempfile.TemporaryDirectory(dir=self.root) as directory:
             path = Path(directory) / "dictation.wav"
             path.write_bytes(audio)
+            if model_id == "gigaam-v4":
+                result = self.gigaam.transcribe_longform(str(path), vad=self.vad.speech_probs)
+                return " ".join(segment.text.strip() for segment in result["e2e"].segments).strip()
             chunks, _ = self.asr.transcribe_chunks(path, language=None, progress_callback=None, model_name=str(self.path(model_id)))
             return " ".join(chunk.text.strip() for chunk in chunks).strip()
 
@@ -179,7 +215,9 @@ async def models():
 @app.post("/agent-platform/models/{model_id}/download", status_code=202, dependencies=[Depends(require_platform)])
 async def download(model_id: ModelId):
     engine = service()
-    if installed(engine.path(model_id)):
+    if model_id not in engine.catalog:
+        raise HTTPException(404, "Model unavailable on this server")
+    if installed(engine.path(model_id), model_id):
         return engine.status()
     if engine.downloading:
         raise HTTPException(409, "A model download is already running")
@@ -194,7 +232,7 @@ async def select(model_id: ModelId):
     engine = service()
     if engine.loading:
         raise HTTPException(409, "A model is already loading")
-    if not installed(engine.path(model_id)):
+    if model_id not in engine.catalog or not installed(engine.path(model_id), model_id):
         raise HTTPException(409, "Download the model before selecting it")
     if engine.active != model_id:
         engine.error = None

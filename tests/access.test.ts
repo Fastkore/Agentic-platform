@@ -384,6 +384,8 @@ test('project roles control dictation and leave other role grants intact', async
     assert.equal((await dictate(f.legacy.id)).statusCode, 404);
     assert.equal((await f.req('PATCH', '/api/settings', a.token, { dictationEnabled: false })).statusCode, 403);
     assert.equal((await f.req('GET', '/api/dictation/models', a.token)).statusCode, 403);
+    assert.equal((await f.req('POST', '/api/dictation/models/gigaam-v4/select', a.token)).statusCode, 403);
+    assert.equal((await f.req('POST', '/api/dictation/models/gigaam-v4/select', f.admin)).statusCode, 503);
     assert.equal((await f.req('PATCH', '/api/settings', f.admin, { dictationEnabled: false })).statusCode, 200);
     assert.equal((await dictate()).statusCode, 503);
     assert.equal((await f.req('PATCH', '/api/settings', f.admin, { dictationEnabled: true })).statusCode, 200);
