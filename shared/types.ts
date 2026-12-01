@@ -102,7 +102,7 @@ export interface RunToolContext { operation?: string; scope?: 'current' | 'erp';
 export interface Run { reasoningEffort?: ReasoningEffort; id: string; projectId?: string; chatId?: string; status: RunStatus; progress: string; tool?: string; toolContext?: RunToolContext; canSteer?: boolean; steeringTo?: string; createdAt: string; startedAt?: string; completedAt?: string; response?: string; error?: string; usage?: Usage; timing?: RunTiming; usageOnly?: true; clientRequestId?: string; requestHash?: string; model?: string; executionProvider?: CliInfo['provider']; ownerId?: string; agentProfileId?: string; profileRevision?: number }
 export interface QueuedRun extends Run { queuedText?: string; queuedFiles?: number }
 /** Trusted queue input. Never return this record from HTTP handlers. */
-export interface Job { runId: string; kind: 'chat' | 'subscription'; text: string; attachmentIds: string[]; authorId?: string; credentialId?: string; scope?: string; fastkoreContext?: FastkoreContext; recommendedSpecialistId?: string; requiredSpecialistId?: string; specialistName?: string; specialistScope?: string; fileWrite?: boolean }
+export interface Job { runId: string; kind: 'chat' | 'subscription'; text: string; attachmentIds: string[]; authorId?: string; credentialId?: string; scope?: string; fastkoreContext?: FastkoreContext; recommendedSpecialistId?: string; requiredSpecialistId?: string; specialistName?: string; specialistScope?: string; fileWrite?: boolean; roleCodeExecution?: boolean }
 export interface User { id: string; username: string; name: string; role: 'admin' | 'employee'; roleId?: string; disabled: boolean }
 export const interfaceScales = [60, 70, 80, 90, 100, 110] as const;
 export type InterfaceScale = typeof interfaceScales[number];
@@ -120,7 +120,7 @@ export interface StoredErpDelegation { sealedGrant: string; expiresAt: number; r
 export interface FastkoreRole { id: string; name: string }
 export interface FastkoreRoleRecord extends FastkoreRole { installationId: string; lastSeenAt: string }
 export interface FastkoreRoleSnapshot { installationId: string; externalUserId: string; roles?: FastkoreRole[]; updatedAt: string }
-export interface FastkoreRolePermissions { mcp: boolean; cli: boolean; fileWrite?: boolean; readOnly?: boolean; createProjects?: boolean; assistant?: boolean; webSearch?: boolean; webRead?: boolean; webRequests?: boolean; revision: number }
+export interface FastkoreRolePermissions { codeExecution?: boolean; mcp: boolean; cli: boolean; fileWrite?: boolean; readOnly?: boolean; createProjects?: boolean; assistant?: boolean; webSearch?: boolean; webRead?: boolean; webRequests?: boolean; revision: number }
 export interface FastkoreRoleSummary extends FastkoreRoleRecord { installationName: string; userCount: number; permissions: FastkoreRolePermissions }
 export interface TeamUser extends User {
   erpRoles: { installationId: string; roles?: FastkoreRole[] }[];

@@ -28,7 +28,7 @@ import { FreecadJob } from './freecad.js';
 import { CorporateAccess, projectChatGrantId } from './corporate.js';
 import type { RunLibraryScope } from './library/policy.js';
 import type { Principal } from './access.js';
-import { canAccessProject, canUseAssistant, erpFileWriteAllowed, erpRolePermissions, erpRolesForUser, isErpReadOnly, projectAllowsRoles } from './erp-roles.js';
+import { canAccessProject, canUseAssistant, roleAllowsCodeExecution, erpFileWriteAllowed, erpRolePermissions, erpRolesForUser, isErpReadOnly, projectAllowsRoles } from './erp-roles.js';
 import { KnowledgeBase } from './knowledge.js';
 import { withKnowledge } from './knowledge-tools.js';
 import { canEditInstructionsFromChat, personalInstructionRequest, personalPrompt, personalToolInstructions, sharedPersonalToolInstructions, withPersonalInstructions } from './personal-instructions.js';
@@ -287,7 +287,7 @@ export class Workspace {
     }
   }
   private runModel(...[request, onEvent, signal, steer]: Parameters<CodexRunner['run']>) {
-    const effective = this.store.state.settings.allowCodeExecution === false ? { ...request, allowCodeExecution: false } : request;
+    const effective = this.store.state.settings.allowCodeExecution === false && request.allowCodeExecution !== true ? { ...request, allowCodeExecution: false } : request;
     return this.codex.run(effective, onEvent, signal, steer);
   }
   get isolatedCodex() { return this.codex.isolated === true; }
@@ -1398,6 +1398,7 @@ export class Workspace {
       if (!actor) throw new BridgeError('Доступ к заданию отозван.', 403);
       const credential = this.projectCredential(actor.id, job.credentialId);
       if (job.credentialId && !credential) throw new BridgeError('Сеанс или ключ задания отозван.', 403);
+      if (job.roleCodeExecution && !roleAllowsCodeExecution(this.store.state, credential)) throw new BridgeError('Исполнение кода отключено разрешениями роли.', 403);
       if (job.fileWrite && credential?.source === 'fastkore' && !erpFileWriteAllowed(this.store.state, credential)) {
         throw new BridgeError('Запись файлов отключена разрешениями роли.', 403);
       }
@@ -1630,7 +1631,8 @@ export class Workspace {
     const availableDocuments = [...documents, ...earlierDocuments];
     const settings = { ...this.store.state.settings };
     const writable = this.isolatedCodex && erpCredential ? erpFileWriteAllowed(this.store.state, erpCredential) : settings.allowWrite && profile.allowWrite;
-    const allowCodeExecution = settings.allowCodeExecution !== false;
+    const allowCodeExecution = settings.allowCodeExecution !== false || roleAllowsCodeExecution(this.store.state, erpCredential);
+    job.roleCodeExecution = settings.allowCodeExecution === false && allowCodeExecution;
     const workerWrites = this.workerFilesAvailable && writable && allowedTools.includes('chat-files') && !protectSourceFiles;
     job.fileWrite = !!(workerWrites && erpCredential);
     const projectTools = integration?.tools;
@@ -1998,7 +2000,7 @@ export class Workspace {
           details: { chatId: chat.id, runId: run.id, objectIds: { projectId: project.id, source: activity.source } } });
         codeEvents.add(key);
       };
-      const attempt = (input:string) => this.runModel({ expectedAccountId: executionAccountId?.split(':')[0], cliPath, workspace: project.directory, prompt:input, imageUrls, imageQuestion, developerInstructions, tools: cad?.withTools(tools, allowCodeExecution) ?? tools, sessionId: chat.sessionId, sessionSlot: chat.id,
+      const attempt = (input:string) => this.runModel({ allowCodeExecution: job.roleCodeExecution ? true : undefined, expectedAccountId: executionAccountId?.split(':')[0], cliPath, workspace: project.directory, prompt:input, imageUrls, imageQuestion, developerInstructions, tools: cad?.withTools(tools, allowCodeExecution) ?? tools, sessionId: chat.sessionId, sessionSlot: chat.id,
         executionConcurrency: this.executionConcurrency, workDirectoryId: workerWrites ? run.id : undefined, allowWrite: this.isolatedCodex ? workerWrites : writable,
         model: run.model, reasoningEffort: run.reasoningEffort ?? this.store.state.settings.reasoningEffort ?? 'high' }, async event => {
         if (event.codeActivity) recordCode(event.codeActivity);

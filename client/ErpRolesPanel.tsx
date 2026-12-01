@@ -8,7 +8,7 @@ import { PermissionSwitch } from './PermissionSwitch';
 type Request = <T>(url: string, init?: RequestInit) => Promise<T>;
 const permissionColumns = [
   [{ key: 'mcp', name: 'MCP', icon: Network }, { key: 'cli', name: 'CLI', icon: Terminal },
-    { key: 'webRequests', name: 'Внешние запросы', icon: Send }],
+    { key: 'webRequests', name: 'Внешние запросы', icon: Send }, { key: 'codeExecution', name: 'Исполнение кода при общем запрете', icon: Terminal }],
   [{ key: 'webSearch', name: 'Веб-поиск', icon: Search }, { key: 'webRead', name: 'Чтение страниц', icon: Globe },
     { key: 'fileWrite', name: 'Запись файлов', icon: FilePenLine }],
   [{ key: 'createProjects', name: 'Создание проектов, изменение названия и инструкции', icon: FolderPlus },

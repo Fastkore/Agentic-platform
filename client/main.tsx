@@ -2272,7 +2272,7 @@ function App() {
               <h3>Исполнение кода</h3>
               <Toggle checked={status.settings.allowCodeExecution !== false} disabled={busy || pending} title="Разрешить агентам запускать код"
                 onChange={allowCodeExecution => void saveSettings({ allowCodeExecution })} />
-              <p className="help">Управляет командной оболочкой и скриптами, в том числе Python и FreeCAD. Права на файлы и операции Fastkore задаются отдельно.</p>
+              <p className="help">Управляет командной оболочкой и скриптами, в том числе Python и FreeCAD. Исключения при выключенной настройке задаются в разделе «Роли». Права на файлы и операции Fastkore задаются отдельно.</p>
             </section>}
             {!status?.isolatedCodex && <section className="setting-section"><h3>Работа с файлами</h3>
               <Toggle checked={status?.settings.allowWrite ?? false} disabled={busy || pending} title="Разрешить запись в проект" onChange={allowWrite => void saveSettings({ allowWrite })} />

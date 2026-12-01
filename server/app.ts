@@ -587,7 +587,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   app.patch<{ Params: { installationId: string; roleId: string }; Body: FastkoreRolePermissions }>(
     '/api/admin/erp-roles/:installationId/:roleId/permissions', { schema: { body: object({ mcp: { type: 'boolean' }, cli: { type: 'boolean' },
       webSearch: { type: 'boolean' }, webRead: { type: 'boolean' }, webRequests: { type: 'boolean' }, fileWrite: { type: 'boolean' },
-      readOnly: { type: 'boolean' }, createProjects: { type: 'boolean' }, assistant: { type: 'boolean' }, renameProjects: { type: 'boolean' },
+      readOnly: { type: 'boolean' }, createProjects: { type: 'boolean' }, assistant: { type: 'boolean' }, renameProjects: { type: 'boolean' }, codeExecution: { type: 'boolean' },
       revision: { type: 'integer', minimum: 0 } }, ['mcp', 'cli', 'revision']) } }, async request => {
       admin(request);
       const result = await workspace.store.changeAccess(draft => {
@@ -595,9 +595,10 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
         if (!draft.sso?.roles?.some(role => role.installationId === installationId && role.id === roleId)) throw new BridgeError('Роль не найдена.', 404);
         const previous = erpRolePermissions(draft, installationId, roleId);
         if (previous.revision !== request.body.revision) throw new BridgeError('Разрешения изменены. Откройте настройки роли заново.', 409);
+        if (request.body.codeExecution !== undefined && request.body.codeExecution !== previous.codeExecution) settingsAdmin(request);
         const records = draft.sso.rolePermissions ??= [];
         const value = { installationId, roleId, mcp: request.body.mcp, cli: request.body.cli,
-          fileWrite: request.body.fileWrite ?? previous.fileWrite,
+          fileWrite: request.body.fileWrite ?? previous.fileWrite, codeExecution: request.body.codeExecution ?? previous.codeExecution,
           readOnly: request.body.readOnly ?? previous.readOnly, createProjects: request.body.createProjects ?? previous.createProjects,
           assistant: request.body.assistant ?? previous.assistant,
           webSearch: request.body.webSearch ?? previous.webSearch,
@@ -607,7 +608,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
         draft.security?.audit.unshift({ id: randomUUID(), actorId: actor.id, action: 'erp.role.permissions', targetId: installationId + '/' + roleId, createdAt: new Date().toISOString() });
         draft.security?.audit.splice(1000);
         return { mcp: value.mcp, cli: value.cli, readOnly: value.readOnly, createProjects: value.createProjects,
-          assistant: value.assistant, fileWrite: value.fileWrite,
+          assistant: value.assistant, fileWrite: value.fileWrite, codeExecution: value.codeExecution,
           webSearch: value.webSearch, webRead: value.webRead, webRequests: value.webRequests, revision: value.revision };
       });
       if (!result.fileWrite) workspace.revokeFileWrites();

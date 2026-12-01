@@ -38,7 +38,7 @@ export function projectRoleOptions(state: RoleState): ProjectRoleLabel[] {
 export function erpRolePermissions(state: RoleState, installationId: string, roleId: string) {
   const saved = state.sso?.rolePermissions?.find(item => item.installationId === installationId && item.roleId === roleId);
   const roleName = state.sso?.roles?.find(item => item.installationId === installationId && item.id === roleId)?.name;
-  return { mcp: saved?.mcp ?? true, cli: saved?.cli ?? true, fileWrite: saved?.fileWrite ?? true, webRead: saved?.webRead ?? false,
+  return { codeExecution: saved?.codeExecution ?? false, mcp: saved?.mcp ?? true, cli: saved?.cli ?? true, fileWrite: saved?.fileWrite ?? true, webRead: saved?.webRead ?? false,
     webSearch: saved?.webSearch ?? saved?.webRead ?? false,
     webRequests: saved?.webRequests ?? false, readOnly: saved?.readOnly ?? false,
     createProjects: saved?.createProjects ?? projectCreationRoles.has(roleName?.trim().toLocaleLowerCase('ru-RU') ?? ''),
@@ -55,6 +55,11 @@ export function canUseAssistant(state: Pick<State, 'sso' | 'assistant'>, user: U
 }
 
 export const erpReadOnlyMessage = 'Роль Fastkore разрешает только чтение. Эта операция заблокирована.';
+export function roleAllowsCodeExecution(state: RoleState, credential?: RoleCredential & Pick<Credential, 'browserParentId'>) {
+  if (credential?.source !== 'fastkore' || !credential.installationId || credential.browserParentId) return false;
+  return credential.externalRoles?.some(role => erpRolePermissions(state, credential.installationId!, role.id).codeExecution) ?? false;
+}
+
 export function erpFileWriteAllowed(state: RoleState, credential: RoleCredential) {
   if (credential.source !== 'fastkore' || !credential.installationId) return false;
   if (!credential.externalRoles?.length) return true;
