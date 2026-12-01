@@ -59,10 +59,19 @@ export class FreecadJob {
   constructor(private socketPath: string, private previous: (signal: AbortSignal) => Promise<Buffer | undefined>,
     private authorize: () => void, private references: Reference[] = []) {}
 
-  withTools(other?: CodexTools): CodexTools {
-    return { definitions: [...(other?.definitions ?? []), definition, designTool], call: (name, input, signal) =>
-      name === definition.name || name === designTool.name ? this.render(name, input, signal) : other?.call(name, input, signal) ??
-        Promise.resolve({ success: false, text: 'Инструмент недоступен.' }) };
+  withTools(other?: CodexTools, allowCodeExecution = true): CodexTools {
+    const design = allowCodeExecution ? designTool : { ...designTool,
+      description: 'Показывает параметры и дерево существующей модели FreeCAD.',
+      inputSchema: { type: 'object', additionalProperties: false, required: ['action'], properties: {
+        action: { enum: ['inspect'] }, sourceName: { type: 'string' },
+      } },
+    };
+    return { definitions: [...(other?.definitions ?? []), definition, design], call: async (name, input, signal) => {
+      if (name === designTool.name && !allowCodeExecution && (input as { action?: string } | null)?.action !== 'inspect')
+        return { success: false, text: 'Исполнение скриптов FreeCAD выключено администратором.' };
+      if (name === definition.name || name === designTool.name) return this.render(name, input, signal);
+      return other?.call(name, input, signal) ?? { success: false, text: 'Инструмент недоступен.' };
+    } };
   }
 
   private reference(name: unknown) {

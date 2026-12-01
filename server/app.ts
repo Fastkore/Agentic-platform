@@ -980,9 +980,9 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   }, async request => workspace.tokenActivity(request.query.timeZone ?? 'UTC', access.users(user(request))));
   app.post('/api/cli/check', async request => { admin(request); return workspace.isolatedCodex ? workspace.codexConnection(true) : workspace.inspect(); });
   app.post('/api/subscription/check', async (request, reply) => { admin(request); const run = await workspace.subscription(); return reply.code(202).header('Location', `/api/runs/${run.id}`).send(run); });
-  app.patch<{ Body: Partial<Settings> }>('/api/settings', { schema: { body: object({ cliPath: { type: 'string', maxLength: 2000 }, allowWrite: { type: 'boolean' }, includePreviews: { type: 'boolean' }, model: modelSchema, reasoningEffort: { enum: ['low', 'medium', 'high', 'xhigh'] }, dictationEnabled: { type: 'boolean' }, agentInstructions: string(8000), executionConcurrency: executionConcurrencySchema }) } }, async request => {
+  app.patch<{ Body: Partial<Settings> }>('/api/settings', { schema: { body: object({ allowCodeExecution: { type: 'boolean' }, cliPath: { type: 'string', maxLength: 2000 }, allowWrite: { type: 'boolean' }, includePreviews: { type: 'boolean' }, model: modelSchema, reasoningEffort: { enum: ['low', 'medium', 'high', 'xhigh'] }, dictationEnabled: { type: 'boolean' }, agentInstructions: string(8000), executionConcurrency: executionConcurrencySchema }) } }, async request => {
     admin(request);
-    if (request.body.agentInstructions !== undefined || request.body.executionConcurrency !== undefined || (workspace.isolatedCodex && request.body.allowWrite !== undefined)) settingsAdmin(request);
+    if (request.body.allowCodeExecution !== undefined || request.body.agentInstructions !== undefined || request.body.executionConcurrency !== undefined || (workspace.isolatedCodex && request.body.allowWrite !== undefined)) settingsAdmin(request);
     if (request.body.dictationEnabled && !transcribeDictation) throw new BridgeError('Сервис распознавания речи не настроен.', 409);
     const settings = await workspace.settings(request.body);
     return isSettingsAdmin(principal(request)) ? settings : { ...settings, agentInstructions: undefined };

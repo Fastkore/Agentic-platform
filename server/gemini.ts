@@ -14,6 +14,7 @@ import type { CliInfo, ModelCatalog } from '../shared/types.js';
 import { BridgeError, redact } from './store.js';
 import { readGoogleLimits } from './google-limits.js';
 import { describeToolContext } from './tool-context.js';
+import { toolActivity } from './code-activity.js';
 import { jobOfficeTool, runJobOffice } from './job-office.js';
 import { jobFilesTool, useJobFiles as jobFiles } from './job-files.js';
 
@@ -87,7 +88,8 @@ export class GeminiClient implements CodexRunner {
     }
     const definitions = [...(request.tools?.definitions ?? [])];
     if (request.workDirectoryId) definitions.push(jobFilesTool);
-    if (request.workDirectoryId && request.allowWrite) definitions.push(jobOfficeTool);
+    const office = jobOfficeTool(request.allowCodeExecution);
+    if (request.workDirectoryId && request.allowWrite) definitions.push(office);
     const server = createServer(async (req, res) => {
       const send = (status: number, value?: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(value === undefined ? '' : JSON.stringify(value));
       if (req.headers.authorization !== 'Bearer ' + token || req.method !== 'POST') { send(403); return; }
@@ -109,10 +111,10 @@ export class GeminiClient implements CodexRunner {
           await onEvent({ kind: 'tool', text: name, toolCallId, toolContext: describeToolContext(name, args) });
           try {
             if (name === jobFilesTool.name) result = { success: true, text: await useJobFiles(() => jobFiles(request, args, jobToolSignal)) };
-            else if (name === jobOfficeTool.name) result = await useJobFiles(() => runJobOffice(request, args, jobToolSignal));
+            else if (name === office.name) result = await useJobFiles(() => runJobOffice(request, args, jobToolSignal));
             else if (request.tools) result = await request.tools.call(name, args, signal);
           } finally {
-            await onEvent({ kind: 'tool-end', toolCallId });
+            await onEvent({ kind: 'tool-end', toolCallId, codeActivity:toolActivity(name,args,result.success,request.allowCodeExecution) });
           }
         }
         const image = result.imageUrl?.match(/^data:(image\/(?:jpeg|png|gif|webp));base64,([A-Za-z0-9+/]+=*)$/);

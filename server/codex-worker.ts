@@ -36,6 +36,7 @@ const runSchema = {
     model: { type: 'string', pattern: '^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$' },
     expectedAccountId: { type: 'string', maxLength: 100 },
     ephemeral: { type: 'boolean' },
+    allowCodeExecution: { type: 'boolean' },
     consultation: { type: 'boolean' },
     consultationKey: { type: 'string', pattern: '^[0-9a-f-]{36}$' },
     steeringKey: { type: 'string', pattern: '^[0-9a-f-]{36}$' },
@@ -260,11 +261,12 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
       runSignal.throwIfAborted();
       const job = { ...body, workDirectoryId, cliPath: cli, workspace: directory, allowWrite: !!workDirectoryId };
       const nativeOffice = job.allowWrite && (lane === 'codex' || lane === 'glm' || lane === 'gigachat');
-      const nativeFiles = job.allowWrite && lane === 'gigachat';
-      const definitions = [...(toolDefinitions ?? []), ...(nativeOffice ? [jobOfficeTool] : []), ...(nativeFiles ? [jobFilesTool] : [])];
+      const nativeFiles = job.allowWrite && (lane === 'gigachat' || (lane === 'codex' || lane === 'glm') && job.allowCodeExecution === false);
+      const office = jobOfficeTool(job.allowCodeExecution);
+      const definitions = [...(toolDefinitions ?? []), ...(nativeOffice ? [office] : []), ...(nativeFiles ? [jobFilesTool] : [])];
       const result = await executor.run({ ...job,
         ...(definitions.length ? { tools: { definitions, async call(name: string, args: unknown, signal: AbortSignal) {
-          if (nativeOffice && name === jobOfficeTool.name) return runJobOffice(job, args, AbortSignal.any([signal, runSignal]), lane === 'gigachat');
+          if (nativeOffice && name === office.name) return runJobOffice(job, args, AbortSignal.any([signal, runSignal]), lane === 'gigachat');
           if (nativeFiles && name === jobFilesTool.name) return { success: true, text: await useJobFiles(job, args, AbortSignal.any([signal, runSignal])) };
           if (!toolDefinitions?.some(tool => tool.name === name)) return { success: false, text: 'Инструмент не разрешён для этого запроса.' };
           const id = randomUUID();

@@ -1,5 +1,7 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, CalendarDays, Layers, LockKeyhole, LogIn, RefreshCw, Search, Settings2, UserRound } from 'lucide-react';
+import { WorkspaceDialog } from './WorkspaceDialog';
+import { assistantProjectId, type ChatView } from '../shared/types';
 import type { AuditEvent, ProjectSummary, User } from '../shared/types';
 import { RequestReviewsPanel, type ReviewHistory } from './RequestReviewsPanel';
 import { SettingsTabStrip } from './SettingsTabs';
@@ -26,18 +28,22 @@ const labels: Record<string, string> = {
   'key.create': 'Создан ключ API', 'key.revoke': 'Отозван ключ API', 'password.change': 'Изменён пароль',
   'sso.installation.create': 'Добавлена установка Fastkore', 'sso.installation.update': 'Изменено подключение Fastkore',
   'erp.role.delete': 'Удалена роль из списка',
+  'code.file': 'Записан файл с кодом', 'code.snippet': 'Блок кода в ответе', 'code.executed': 'Исполнитель выполнил команду или скрипт',
+  'code.attempted': 'Попытка без подтверждения выполнения', 'code.blocked': 'Запуск кода заблокирован',
   'erp.mcp.read': 'Чтение ERP через MCP', 'erp.cli.read': 'Чтение ERP через CLI',
   'erp.mcp.call': 'Вызов ERP через MCP', 'erp.cli.command': 'Команда Fastkore CLI',
   'knowledge.summary': 'Изменена памятка базы знаний', 'knowledge.upload': 'Добавлен файл базы знаний',
   'knowledge.replace': 'Заменён файл базы знаний', 'knowledge.delete': 'Удалён файл базы знаний', login: 'Локальный вход',
 };
 const groups = [
+  { id: 'code', label: 'Код в диалогах', icon: Layers },
   { id: 'login', label: 'Входы', icon: LogIn },
   { id: 'action', label: 'Действия', icon: Layers },
   { id: 'settings', label: 'Изменения настроек', icon: Settings2 },
   { id: 'access', label: 'Доступ к проектам', icon: LockKeyhole },
 ];
 function category(action: string) {
+  if (action.startsWith('code.')) return 'code';
   if (action === 'sso.login' || action === 'sso.browser.login' || action === 'login') return 'login';
   if (['user.projects', 'project.members', 'project.roles', 'project.agents', 'chat.private', 'chat.project'].includes(action)) return 'access';
   if (action.endsWith('.update') || action.startsWith('sso.installation') || action === 'password.change' || action === 'setup') return 'settings';
@@ -52,12 +58,33 @@ export function AuditPanel({ request, renderHistory }: { request: Request; rende
   return <>
     <SettingsTabStrip sections={auditTabs} value={tab} select={setTab} id={id} label="Разделы журнала доступа" panelId={panelId}/>
     <div role="tabpanel" id={panelId(tab)} aria-labelledby={id+tab}>
-      {tab === 'events' ? <AuditEvents request={request} /> : <RequestReviewsPanel request={request} renderHistory={renderHistory} />}
+      {tab === 'events' ? <AuditEvents request={request} renderHistory={renderHistory} /> : <RequestReviewsPanel request={request} renderHistory={renderHistory} />}
     </div>
   </>;
 }
 
-function AuditEvents({ request }: { request: Request }) {
+function CodeDialogue({ event, request, renderHistory, close }: { event: AuditEvent; request: Request; renderHistory: ReviewHistory; close: () => void }) {
+  const [chat, setChat] = useState<ChatView>();
+  const [error, setError] = useState('');
+  const history = useRef<HTMLDivElement>(null);
+  const project = event.details!.objectIds!.projectId, id = encodeURIComponent(event.details!.chatId!);
+  useEffect(() => {
+    const stop = new AbortController();
+    const base = project === assistantProjectId ? '/api/assistant' : '/api/projects/' + encodeURIComponent(project);
+    request<ChatView>(base + '/chats/' + id, {signal: stop.signal}).then(value => {
+      if (!stop.signal.aborted) setChat(value);
+    }).catch(e => { if (!stop.signal.aborted) setError(e.message); });
+    return () => stop.abort();
+  }, [project, id, request]);
+  useEffect(() => { if (chat) history.current?.querySelector<HTMLElement>('[data-review-target]')?.focus(); }, [chat]);
+  const turn = chat?.messages.find(m => m.runId === event.details?.runId && m.role === 'assistant');
+  return <WorkspaceDialog title={chat?.title ?? 'Диалог'} className="review-chat-dialog" close={close}>
+    {error ? <p role="alert">{error}</p> : chat ? <div ref={history} className="review-chat-history">{renderHistory(chat, project, turn?.id ?? '')}</div> : <SettingsSpinner label="Загрузка диалога…" />}
+  </WorkspaceDialog>;
+}
+
+function AuditEvents({ request, renderHistory }: { request: Request; renderHistory: ReviewHistory }) {
+  const [selectedCode, setSelectedCode] = useState<AuditEvent>();
   const [data, setData] = useState<{ events: AuditEvent[]; users: User[]; projects: ProjectSummary[] }>();
   const [error, setError] = useState('');
   const [period, setPeriod] = useState('7'), [actor, setActor] = useState('all'), [eventType, setEventType] = useState('all');
@@ -94,6 +121,7 @@ function AuditEvents({ request }: { request: Request }) {
   const users = new Map(data.users.map(user => [user.id, user]));
   const projects = new Map(data.projects.map(project => [project.id, project.name]));
   const details = (event: AuditEvent) => {
+    if (event.action.startsWith('code.')) return [projects.get(event.details?.objectIds?.projectId ?? '') ?? 'Диалог', event.details?.objectIds?.source].filter(Boolean).join(' · ');
     if (event.details?.delegationReason) return {
       expired: 'Истёк срок делегирования', binding_changed: 'Изменилась привязка установки',
       grant_unreadable: 'Не удалось открыть сохранённое разрешение',
@@ -171,10 +199,11 @@ function AuditEvents({ request }: { request: Request }) {
             {event.details?.section && <><dt>Раздел</dt><dd>{event.details.section}</dd></>}
             {event.details?.previousRevision && <><dt>Предыдущая версия</dt><dd>{event.details.previousRevision}</dd></>}
             {event.details?.revision && <><dt>Новая версия</dt><dd>{event.details.revision}</dd></>}
-          </dl></details></td>
+          </dl>{event.action.startsWith('code.') && event.details?.objectIds?.projectId && event.details.chatId && <button type="button" className="secondary" onClick={() => setSelectedCode(event)}>Открыть диалог</button>}</details></td>
         </tr>;
       })}</tbody>
     </table>{!rows.length && <p className="audit-empty" role="status">{data.events.length ? 'По выбранным условиям событий нет.' : 'В журнале пока нет записей.'}</p>}</div>
+    {selectedCode && <CodeDialogue key={selectedCode.id} event={selectedCode} request={request} renderHistory={renderHistory} close={() => setSelectedCode(undefined)} />}
     <p className="audit-count" role="status">Показано {rows.length} из {data.events.length}</p>
     {pageError && <p className="inline-error" role="alert">{pageError}</p>}
     {hasOlder && <button type="button" className="secondary" disabled={loadingOlder} onClick={() => void loadOlder()}>

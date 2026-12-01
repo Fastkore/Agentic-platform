@@ -7,7 +7,7 @@ export type FileStorageProvider = 'local' | 's3';
 export interface FileStorageStatus { provider: FileStorageProvider; s3Configured: boolean }
 export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 export const maxExecutionConcurrency = 32;
-export interface Settings { cliPath: string; allowWrite: boolean; includePreviews: boolean; model: string; reasoningEffort?: ReasoningEffort; dictationEnabled?: boolean; agentInstructions?: string; fileStorageProvider?: FileStorageProvider; executionConcurrency?: number }
+export interface Settings { allowCodeExecution?: boolean; cliPath: string; allowWrite: boolean; includePreviews: boolean; model: string; reasoningEffort?: ReasoningEffort; dictationEnabled?: boolean; agentInstructions?: string; fileStorageProvider?: FileStorageProvider; executionConcurrency?: number }
 export type DictationModelId = 'turbo' | 'quality' | 'gigaam-v4';
 export interface DictationModels {
   active: DictationModelId | null;

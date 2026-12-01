@@ -136,6 +136,8 @@ export function functionSchema(input: unknown): Record<string, unknown> {
   };
 }
 
+import { toolActivity } from './code-activity.js';
+
 export class GigaChatClient implements CodexRunner {
   readonly isolated = true;
   private token?: { revision: string; value: string; expires: number };
@@ -319,7 +321,7 @@ export class GigaChatClient implements CodexRunner {
           await onEvent({ kind: 'tool', text: name, toolCallId, toolContext: describeToolContext(name, args) });
           try { result = await request.tools!.call(name, args, signal); }
           catch { result = { success: false, text: 'Вызов инструмента не выполнен.' }; }
-          finally { await onEvent({ kind: 'tool-end', toolCallId }); }
+          finally { await onEvent({ kind: 'tool-end', toolCallId, codeActivity:toolActivity(name,args,result.success,request.allowCodeExecution) }); }
         }
         signal.throwIfAborted();
         const { imageUrl, ...toolResult } = result;
