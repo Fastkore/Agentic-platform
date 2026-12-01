@@ -1,4 +1,5 @@
 import { parseFilterDisplay, type FastkoreFilterDisplay } from './fastkore-filter-display.js';
+import { parseFastkoreCardUri } from './fastkore-url.js';
 
 const guidFields = ['tile_id', 'catalog_id', 'folder_id', 'tree_parent_id', 'owner_entity_set_id', 'owner_entity_id', 'link_id'] as const;
 const guid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -128,14 +129,8 @@ export function fastkoreExecutionContext(context?: FastkoreContext) {
 }
 
 function entityNavigationUri(value: unknown, setId: string | null, entityId: string | null | undefined) {
-  if (!setId || !entityId || typeof value !== 'string' || value.length > 2048 || !/^fastkore:\/\//i.test(value) || /[\u0000-\u0020\u007f]/.test(value)) return;
-  let url: URL;
-  try { url = new URL(value); } catch { return; }
-  if (!url.hostname || url.username || url.password || url.hash || !/^\/(?:[^/]+\/)?ShowEntity$/i.test(url.pathname)) return;
-  const args = [...url.searchParams].map(([name, value]) => [name.toLowerCase(), value.toLowerCase()]);
-  const sets = args.filter(([name]) => name === 'entityset');
-  const entities = args.filter(([name]) => name === 'entity');
-  if (sets.length === 1 && entities.length === 1 && sets[0][1] === setId && entities[0][1] === entityId) return value;
+  const target = parseFastkoreCardUri(value);
+  if (target && target.entitySetId === setId && target.entityId === entityId) return target.uri;
 }
 
 function contextName(value: unknown) {

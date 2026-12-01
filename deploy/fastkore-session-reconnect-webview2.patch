@@ -1,0 +1,39 @@
+--- a/Source/Controls/EntityView/AIAssistantButton.xaml.cs
++++ b/Source/Controls/EntityView/AIAssistantButton.xaml.cs
+@@ -382,6 +382,7 @@
+                 string phase = "start";
+                 AgentPlatformLaunchTicket issued = null;
+                 bool exchangeStarted = false;
++                DateTime lastReconnectUtc = DateTime.MinValue;
+                 bool identityConfirmed = false;
+                 bool themeConfirmed = false;
+                 bool screenshotInProgress = false;
+@@ -488,9 +489,26 @@
+                                 themeConfirmed = root.GetProperty("theme").GetString() == AgentPlatformTheme;
+                                 showReady();
+                             }
+-                            else if (type == "fastkore.sso.required" && (phase == "ready" || phase == "reload"))
++                            else if (type == "fastkore.sso.required" && source.AbsolutePath == "/" &&
++                                ReadAgentMessageString(root, "reason") == "session_expired" && (phase == "ready" || phase == "reload"))
+                             {
+-                                QueueAgentPlatformError(webView, host, "Сессия Agent Platform завершена. Повторите вход из ERP.");
++                                if (DateTime.UtcNow - lastReconnectUtc < TimeSpan.FromMinutes(1))
++                                {
++                                    QueueAgentPlatformError(webView, host, "Не удалось восстановить сессию Agent Platform. Повторите подключение.");
++                                    return;
++                                }
++                                lastReconnectUtc = DateTime.UtcNow;
++                                phase = "start";
++                                exchangeStarted = false;
++                                identityConfirmed = false;
++                                themeConfirmed = false;
++                                issued = null;
++                                _agentContextReady = false;
++                                webView.Visibility = Visibility.Hidden;
++                                if (!host.Children.Contains(loading))
++                                    host.Children.Add(loading);
++                                _agentLoginTimeout?.Start();
++                                webView.CoreWebView2.Navigate(origin + "/auth/fastkore/start?theme=" + AgentPlatformTheme);
+                             }
+                             else if (type == "fastkore.open_browser" && phase == "ready" && source.AbsolutePath == "/")
+                             {

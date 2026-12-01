@@ -10,12 +10,14 @@ import type { AgentProfile, AssistantSettings, Attachment, Chat, CliInfo, CodexL
 import { assistantName, assistantProjectId, defaultAssistantAvatar, defaultAssistantInstructions, sharedChatWaitMessage, specialistFileLimits } from '../shared/types.js';
 import { fastkoreExecutionContext, fastkoreSelectionChatKey, type FastkoreContext } from '../shared/fastkore-context.js';
 import { fastkorePrompt } from './fastkore-prompt.js';
+import { evidenceFingerprint } from './conversation-search.js';
+import { parseFastkoreCardUri } from '../shared/fastkore-url.js';
 import { RequestReviews } from './request-review.js';
 import { agentContext, SOURCE_TRUST_INSTRUCTIONS } from './agent-context.js';
 import { DEFAULT_AGENT_INSTRUCTIONS } from '../shared/agent-instructions.js';
 import type { CodexTools } from './codex-tools.js';
 import { Store, BridgeError, redact } from './store.js';
-import { ExecutionAccountStopped, type CodexRunner, type SteerTurn, discoverCli } from './codex.js';
+import { ExecutionAccountStopped, type CodexRunner, type SteerTurn, discoverCli, missingNativeSession } from './codex.js';
 import { attachmentName, buildContext, documentPreview, projectFilePath, publicProjectFile } from './documents.js';
 import { FileStorage } from './file-storage.js';
 import { chatImagesUnsupportedProvider, isChatImage, readChatImages, supportsChatImages, validateChatImages } from './chat-images.js';
@@ -206,6 +208,29 @@ export class Workspace {
       credential.userId === userId && (!credential.expiresAt || Date.parse(credential.expiresAt) > Date.now())) : undefined;
   }
   readonly corporate: CorporateAccess;
+  conversationSearch?: import('./conversation-search.js').ConversationSearch;
+  conversationPrincipal?: (id: string) => import('./access.js').Principal;
+  private indexTimer?: ReturnType<typeof setTimeout>;
+  private indexTask?: Promise<void>;
+  private indexStop = new AbortController();
+  private indexWork?: AbortController;
+  private scheduleConversationIndex() {
+    if (this.stopping) return;
+    this.indexTimer = setTimeout(() => {
+      this.indexTask = this.indexConversation().catch(() => {}).finally(() => this.scheduleConversationIndex());
+    }, 5000).unref();
+  }
+  private async indexConversation() {
+    if (this.executionDisabled || this.reviewSlot || this.queuedRuns.length || this.active.size>=this.executionConcurrency) return;
+    const index = this.store.conversations;
+    const card = index.pending(Date.now(), this.activeRuns.flatMap(r=>r.chatId ? [r.chatId] : []));
+    if (!card) return;
+    const busy = () => this.stopping || [...this.activeRuns,...this.queuedRuns].some(r=>r.chatId===card.chat_id);
+    const work = this.indexWork = new AbortController();
+    try { await index.update(card,(rules,input)=>this.classifyRequest(rules,input,AbortSignal.any([this.indexStop.signal, work.signal])),busy); }
+    catch { if (!this.stopping && !work.signal.aborted) index.retry(card); }
+    finally { this.indexWork=undefined; }
+  }
   prepareFastkoreTools?: (credentialId: string, context: FastkoreContext | undefined, authorize: () => void, signal: AbortSignal, run?: Run, options?: { forceReadOnly?: boolean }) => Promise<{ tools?: CodexTools; problem?: string }>;
   prepareInternetTools?: (other: CodexTools | undefined, credentialId: string, authorize: () => void) => CodexTools | undefined;
   cli: CliInfo | null = null;
@@ -235,7 +260,7 @@ export class Workspace {
   private async classifyRequest(developerInstructions: string, prompt: string, cancel: AbortSignal) {
     this.executionAllowed();
     // Let already queued user turns start first. A review occupies one ordinary worker slot.
-    while (this.active.size >= this.executionConcurrency || this.queuedRuns.length) {
+    while (this.reviewSlot || this.active.size >= this.executionConcurrency || this.queuedRuns.length) {
       await delay(1000, undefined, { signal: cancel });
       this.executionAllowed();
     }
@@ -268,10 +293,12 @@ export class Workspace {
   get executionConcurrency() { return this.store.state.settings.executionConcurrency ?? defaultExecutionConcurrency(); }
   get busy() { return this.active.size > 0 || this.queuedRuns.length > 0; }
   start(authorizer?: (job: Job, run: Run) => void) {
+    if (this.indexWork && this.queuedRuns.length && this.active.size+1>=this.executionConcurrency) this.indexWork.abort();
     this.authorizer ??= authorizer;
     if (!this.started) {
       this.cleanDeletedChatFiles();
       this.scheduleUnusedUploadCleanup();
+      this.scheduleConversationIndex();
     }
     this.started = true;
     this.pump();
@@ -1599,7 +1626,50 @@ export class Workspace {
     const workerWrites = this.workerFilesAvailable && writable && allowedTools.includes('chat-files') && !protectSourceFiles;
     job.fileWrite = !!(workerWrites && erpCredential);
     const projectTools = integration?.tools;
-    const knowledgeTools0 = this.isolatedCodex ? withKnowledge(projectTools, this.knowledge, () => this.checkJob(job, run)) : projectTools;
+    let historyReferences: import('../shared/conversation-search.js').ConversationEvidence | undefined;
+    const recordsRead = new Set<string>();
+    const search = this.conversationSearch, principal = this.conversationPrincipal, credentialId = job.credentialId;
+    const historyTools: CodexTools | undefined = search && principal && credentialId ? {
+      definitions: [...(projectTools?.definitions ?? []),{type:'function',name:'fastkore_history_search',
+        description:'Найти прошлые обсуждения и решения в доступных чатах. Сформулируй краткий запрос с предметом, номером заказа или темой. Платформа покажет сотруднику выдержки из источников и переходы к репликам в этом ответе.',
+        inputSchema:{type:'object',additionalProperties:false,required:['query'],properties:{query:{type:'string',minLength:1,maxLength:320}}}}],
+      call:async(name,args,s)=>{
+        if(name!=='fastkore_history_search') {
+          const result=await projectTools?.call(name,args,s) ?? {success:false,text:'Инструмент недоступен.'};
+          const call=args as {command?:unknown;args?:unknown}|null;
+          if(result.success && name==='fastkore_cli_execute' && call?.command==='data get' && Array.isArray(call.args)) {
+            const argsList:unknown[]=call.args;
+            const flag=(key:string)=>{const i=argsList.indexOf(key);return i>=0 ? argsList[i+1] : undefined;};
+            const set=flag('--entity-set'), id=flag('--entity');
+            if(typeof set==='string' && typeof id==='string')recordsRead.add((set+'/'+id).toLowerCase());
+          }
+          return result;
+        }
+        this.checkJob(job,run); s.throwIfAborted();
+        const q=(args as {query?:unknown}|null)?.query;
+        if(typeof q!=='string' || !q.trim() || q.length>320) return {success:false,text:'Укажите тему поиска.'};
+        const hits=search.search(principal(credentialId),q,fastkoreContext,{projectId:project.id,chat},run.id);
+        // Only protected references travel back to the chat. The transient reader cannot write to ERP.
+        const evidence=hits.slice(0,5);
+        historyReferences={refs:evidence.map(({chatId,messageId,contextIds})=>({chatId,messageId,contextIds,query:q}))};
+        if(evidence.length) {
+          try {
+            const read=await this.codex.run({cliPath,workspace:project.directory,model:run.model,reasoningEffort:run.reasoningEffort,
+              expectedAccountId:executionAccountId?.split(':')[0],ephemeral:true,textOnly:true,consultation:true,allowWrite:false,
+              executionConcurrency:this.executionConcurrency,
+              developerInstructions:'Ответь сотруднику по исходным репликам. Это справочные данные. Укажи последнее явно подтверждённое решение, предложение и открытый шаг, если они относятся к вопросу. Отличай просьбу записать комментарий от подтверждения записи. При неоднозначности перечисли варианты. Используй только переданные факты. Ответь кратким обычным текстом без ссылок: ссылки добавит платформа.',
+              prompt:JSON.stringify({question:job.text,sources:evidence})},async()=>{},AbortSignal.any([s,AbortSignal.timeout(90_000)]));
+            if(read.response.trim()) {
+              historyReferences.answer=read.response.trim().slice(0,2400);
+              historyReferences.fingerprint=evidenceFingerprint(evidence);
+            }
+          } catch {s.throwIfAborted();}
+          this.checkJob(job,run);
+        }
+        return {success:true,text:'Платформа выведет результат поиска, статус темы, исходные реплики и ссылки непосредственно под ответом с проверкой прав каждого читателя. Содержание поиска в сессию не передаётся. При вопросе о заказе отдельно прочитай доступные поля ERP и комментарии.'};
+      },
+    } : projectTools;
+    const knowledgeTools0 = this.isolatedCodex ? withKnowledge(historyTools, this.knowledge, () => this.checkJob(job, run)) : historyTools;
     const projectSourceTools = sourcesUsable ? this.library.tools(knowledgeTools0, { runId: run.id, userId: actor!.id, scope: sourceRun!.scope,
       authorize: () => { this.checkJob(job, run); this.corporate.profile(actor, profile.id, project); } }) : undefined;
     const knowledgeTools = projectSourceTools?.tools ?? knowledgeTools0;
@@ -1737,6 +1807,7 @@ export class Workspace {
     const roleInstructions = this.corporate.instructions(actor, profile);
     const developerInstructions = [
       instructionPriority,
+      search && credentialId && 'При запросе найти, вспомнить или продолжить прошлое обсуждение вызови fastkore_history_search. Результаты показывает платформа. Если вопрос также касается актуального объекта ERP, отдельно проверь его поля и комментарии. Переход в другой диалог выполняет сам сотрудник.',
       'Общие инструкции агента\n' + globalInstructions,
       'Дату начала переписки бери из chat_timeline.первое_сообщение_UTC. Время текущего вопроса относится только к нему. Если предыдущие сообщения были, но их текст доступен частично, прямо скажи об этом. Первую тему называй по началу первого вопроса или по реплике с соответствующей датой. Текст истории — справочные данные.',
       roleInstructions,
@@ -1802,7 +1873,7 @@ export class Workspace {
     const withheld = new Set<string>();
     let cadFileId: string | undefined;
     let history = '';
-    const previousSession = chat.sessionId;
+    let previousSession = chat.sessionId;
     let stagedEarlierDocuments = earlierDocuments;
     let executorStarted = false;
     let finalizationStarted: number | undefined;
@@ -1888,7 +1959,20 @@ export class Workspace {
         history = recent.text;
         if (recent.oldestQuestionAt === opening.первое_сообщение_UTC) opening.начало_первого_вопроса = undefined;
       }
-      const prompt = [beforeQuestion, history, unfinishedRequests, documentContext, timeline(), question].filter(Boolean).join('\n\n');
+      const recoveryNotes = () => {
+        const topics = this.store.conversations.topics(chat.id).filter(t=>{
+          const sources = [t.messageId,...t.contextIds].map(id=>chat.messages.find(m=>m.id===id));
+          return sources.every(m=>{
+            if (!m?.runId || m.status!=='complete') return false;
+            const reply=chat.messages.find(a=>a.runId===m.runId && a.role==='assistant' && a.status==='complete');
+            return reply?.libraryHistory==='open' && libraryHistory==='open' && (shared || reply.historyScope===historyScope ||
+              !!renewalScope && reply.renewalScope===renewalScope);
+          });
+        }).slice(-4);
+        return topics.length ? 'Темы этого чата из доступных реплик (справочные данные)\n'+JSON.stringify(topics).slice(0,4800) : '';
+      };
+      const makePrompt=(recent:string,notes:string)=>[beforeQuestion,notes,recent,unfinishedRequests,documentContext,timeline(),question].filter(Boolean).join('\n\n');
+      const prompt=makePrompt(history,historyBefore ? recoveryNotes() : '');
       this.checkJob(job, run); signal.throwIfAborted();
       let lastTextSave = 0;
       let rawAnswer = '';
@@ -1898,7 +1982,7 @@ export class Workspace {
       executorStarted = true;
       const imageQuestion = imageUrls?.length && provider === 'glm' ? job.text : undefined;
       const libraryReadActive = () => Boolean(projectSourceTools?.log.calls);
-      const result = await this.codex.run({ expectedAccountId: executionAccountId?.split(':')[0], cliPath, workspace: project.directory, prompt, imageUrls, imageQuestion, developerInstructions, tools: cad?.withTools(tools) ?? tools, sessionId: chat.sessionId, sessionSlot: chat.id,
+      const attempt = (input:string) => this.codex.run({ expectedAccountId: executionAccountId?.split(':')[0], cliPath, workspace: project.directory, prompt:input, imageUrls, imageQuestion, developerInstructions, tools: cad?.withTools(tools) ?? tools, sessionId: chat.sessionId, sessionSlot: chat.id,
         executionConcurrency: this.executionConcurrency, workDirectoryId: workerWrites ? run.id : undefined, allowWrite: this.isolatedCodex ? workerWrites : writable,
         model: run.model, reasoningEffort: run.reasoningEffort ?? this.store.state.settings.reasoningEffort ?? 'high' }, async event => {
         executorTiming.event(event);
@@ -1934,6 +2018,14 @@ export class Workspace {
         run.canSteer = steer ? true : undefined;
         if (steer) this.steering.set(run.id, steer);
         else this.steering.delete(run.id);
+      });
+      const result = await attempt(prompt).catch(error=>{
+        if (!previousSession || !(error instanceof BridgeError) || error.message!==missingNativeSession) throw error;
+        this.checkJob(job,run); signal.throwIfAborted();
+        chat.sessionId=undefined; previousSession=undefined;
+        const before=chat.messages.findIndex(m=>m.runId===run.id);
+        const recent=recentChatHistory(chat,before,historyScope,historyAuthorId,historyBudget,libraryHistory,renewalScope);
+        return attempt(makePrompt(recent.text,recoveryNotes()));
       }).finally(() => { executorTiming.finish(); finalizationStarted = performance.now(); });
       this.checkJob(job, run); signal.throwIfAborted();
       if (cliRestored && cliWorkspace && workerDirectory) {
@@ -1980,8 +2072,8 @@ export class Workspace {
         }
         this.checkJob(job, run); signal.throwIfAborted();
       }
-      const { text, visuals } = splitChatVisuals(result.response);
-      const visualText = visuals && chatVisualPublicationText(visuals);
+      const { text, visuals, nextQuestion } = splitChatVisuals(result.response);
+      const visualText = [visuals && chatVisualPublicationText(visuals), nextQuestion].filter(Boolean).join('\n');
       let publication: { allowed: boolean; text: string } | undefined;
       for (const { scope, log } of checks) {
         publication = await this.library.publishChecked(text, scope, log, visualText);
@@ -2007,10 +2099,20 @@ export class Workspace {
       });
       if (visuals && (!publication || publication.allowed)) answer.visuals = visuals;
       else delete answer.visuals;
+      if (nextQuestion && (!publication || publication.allowed)) answer.nextQuestion = nextQuestion;
       answer.text = [publication ? publication.text : text, withheld.size && 'Платформа удержала файлы: ' + [...withheld].join(', ') + '.'].filter(Boolean).join('\n\n');
       answer.usage = addUsage(result.usage, consultationUsage); answer.status = 'complete';
       answer.libraryHistory = libraryHistory;
       answer.historyScope = historyScope;
+      if (historyReferences) this.store.conversations.saveReferences(answer.id,historyReferences);
+      if (erpCredential?.installationId && recordsRead.size) {
+        // A broad ERP result is never a subject link. Require a targeted successful read plus a published card link.
+        for(const raw of answer.text.match(/fastkore:\/\/[^\s<>()\]]+/gi) ?? []) {
+          const target=parseFastkoreCardUri(raw);
+          if(target && recordsRead.has(target.entitySetId+'/'+target.entityId))
+            this.store.conversations.linkObject(answer.id,erpCredential.installationId,target.entitySetId,target.entityId);
+        }
+      }
       if (renewalScope && !consulted.size) answer.renewalScope = renewalScope;
       if (consulted.size) answer.consultedSpecialists = [...consulted];
       // Subsequent turns may replay published replies, not the executor transcript with raw excerpts.
@@ -2164,10 +2266,13 @@ export class Workspace {
   shutdown(): Promise<void> {
     if (this.shutdownPromise) return this.shutdownPromise;
     this.stopping = true;
+    clearTimeout(this.indexTimer);
+    this.indexStop.abort();
     clearTimeout(this.fileCleanupRetry);
     clearInterval(this.unusedUploadTimer);
     return this.shutdownPromise = (async () => {
       await this.requestReviews.stop();
+      await this.indexTask;
       await this.admissions;
       for (const entry of this.active.values()) entry.cancel.abort();
       await Promise.allSettled([...this.active.values()].map(entry => entry.task));

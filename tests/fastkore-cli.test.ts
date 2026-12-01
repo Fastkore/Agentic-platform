@@ -9,6 +9,7 @@ import path from 'node:path';
 import type { Credential } from '../shared/types.js';
 import { FastkoreCli, type FastkoreCliTiming } from '../server/fastkore-cli.js';
 import { formatFastkoreCliResult } from '../server/fastkore-cli-tools.js';
+import { withFastkoreCardLinks } from '../server/fastkore-card-links.js';
 import { withFastkoreHtml } from '../server/fastkore-html-tools.js';
 import { testCertificate } from './test-certificate.js';
 
@@ -51,7 +52,11 @@ test('Fastkore CLI uses a fresh ticket per command and stops after ERP revokes t
   const caFingerprint = new X509Certificate(tls.cert).fingerprint256;
   const runner = httpServer(async (req, res) => {
     if (req.url === '/trust') {
-      res.end(JSON.stringify({ authority, caFingerprint: wrongTrust ? 'different' : caFingerprint, htmlFields: true }));
+      res.end(JSON.stringify({ authority, caFingerprint: wrongTrust ? 'different' : caFingerprint, htmlFields: true, cardLinks: true }));
+      return;
+    }
+    if (req.url === '/server-info') {
+      res.end(JSON.stringify({ name: 'native-erp', instance: 'Main', port: 18017 }));
       return;
     }
     assert.equal(req.url, '/read');
@@ -99,6 +104,16 @@ test('Fastkore CLI uses a fresh ticket per command and stops after ERP revokes t
   const run = (operation: Parameters<FastkoreCli['run']>[0], timing?: FastkoreCliTiming) => cli.run(operation, sso, () => credential,
     async id => { assert.equal(id, credential.id); forgotten = true; }, new AbortController().signal, timing);
   try {
+    const navigationSignal = AbortSignal.timeout(5000);
+    assert.equal((await cli.checkTrust(sso.delegationBinding(), navigationSignal)).cardLinks, true);
+    const links = withFastkoreCardLinks({ definitions: [], call: async () => ({ success: false, text: '' }) },
+      callSignal => cli.navigationServer(callSignal), () => {});
+    const linkTool = 'fastkore_cli_card_link';
+    assert.deepEqual(JSON.parse((await links.call(linkTool, { entitySetId, entityId }, navigationSignal)).text), {
+      url: `fastkore://native-erp/Main/ShowEntity?entitySet=${entitySetId}&entity=${entityId}`,
+    });
+    assert.equal((await links.call(linkTool, { entitySetId, entityId: '1597' }, navigationSignal)).success, false);
+    assert.equal(tickets.size, 0);
     assert.deepEqual(await run({ operation: 'auth-info' }), {
       success: true, exitCode: 0, data: { user: { guid: externalUserId } },
     });

@@ -50,6 +50,7 @@ const hasOption = (command, flag) => {
   return !!entry && [...entry.required, ...entry.optional].some(value => value.split(/\s+/).includes(flag));
 };
 Object.assign(trust, {
+  cardLinks: true,
   htmlFields: catalog.has('data html show') && catalog.has('data html export'),
   contextVersions,
   contextPaging: hasOption('data query', '--context') && hasOption('data query', '--page-size') && hasOption('data query', '--after'),
@@ -123,7 +124,9 @@ const server = createServer(async (req, res) => {
     const name = new URL(req.url, 'http://localhost').searchParams.get('name');
     if (typeof name === 'string' && /^[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*$/.test(name)) describe = ['agent', 'describe', name, '--json'];
   }
-  const args = read?.argv ?? describe ?? (req.method === 'GET' ? commands.get(req.url) : undefined);
+  const serverInfo = req.method === 'GET' && req.url === '/server-info';
+  const args = serverInfo ? ['grpc-info', '--server', erp.host, '--tls', '--ca', caFile, '--json']
+    : read?.argv ?? describe ?? (req.method === 'GET' ? commands.get(req.url) : undefined);
   if (!args) { send(404, {}); return; }
   const slot = pool.acquire();
   if (!slot) { send(429, { error: 'Fastkore CLI concurrency limit reached' }); return; }
@@ -180,6 +183,12 @@ const server = createServer(async (req, res) => {
         return;
       }
       const parsed = JSON.parse(stdout.text);
+      if (serverInfo) {
+        if (parsed.success !== true || parsed.exitCode !== 0 || !parsed.data) throw new Error('Unexpected ERP server information');
+        const { Name: name, InstanceName: instance, Port: port } = parsed.data;
+        send(200, { name, instance: instance ?? '', port });
+        return;
+      }
       if (read) {
         if (parsed.success !== true || parsed.exitCode !== 0 || !Object.hasOwn(parsed, 'data')) throw new Error();
         if (read.image) {

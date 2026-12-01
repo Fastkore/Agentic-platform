@@ -99,10 +99,18 @@ export class FastkoreCli {
     }
     // Verify the runner's fixed address and CA before sending a ticket.
     const trust = await this.exchange('/trust', undefined, AbortSignal.any([signal, AbortSignal.timeout(2000)])) as
-      { authority?: string; caFingerprint?: string; contextPaging?: boolean; batchGet?: boolean; contextVersions?: Record<string, number[]>; htmlFields?: boolean } | null;
+      { authority?: string; caFingerprint?: string; contextPaging?: boolean; batchGet?: boolean; contextVersions?: Record<string, number[]>; htmlFields?: boolean; cardLinks?: boolean } | null;
     if (trust?.authority !== authority) throw new BridgeError(`Исполнитель CLI настроен на ${trust?.authority ?? 'неизвестный адрес'}, а установка ERP использует ${authority}. Исправьте адрес исполнителя.`, 424);
     if (trust.caFingerprint !== caFingerprint) throw new BridgeError('CA исполнителя CLI отличается от подтверждённого CA ERP. Обновите сертификат исполнителя.', 424);
-    return { authority, caFingerprint, contextPaging: trust.contextPaging === true, batchGet: trust.batchGet === true, contextVersions: trust.contextVersions, htmlFields: trust.htmlFields === true };
+    return { authority, caFingerprint, contextPaging: trust.contextPaging === true, batchGet: trust.batchGet === true,
+      contextVersions: trust.contextVersions, htmlFields: trust.htmlFields === true, cardLinks: trust.cardLinks === true };
+  }
+
+  async navigationServer(signal: AbortSignal) {
+    const result = await this.exchange('/server-info', undefined, signal) as { name?: unknown; instance?: unknown; port?: unknown } | null;
+    if (typeof result?.name === 'string' && typeof result.instance === 'string' && typeof result.port === 'number') {
+      return { name: result.name, instance: result.instance, port: result.port };
+    }
   }
 
   async run(operation: FastkoreCliOperation, sso: Pick<FastkoreSso, 'delegationBinding' | 'openDelegation'>,

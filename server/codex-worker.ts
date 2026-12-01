@@ -57,7 +57,7 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
   let activeJobs = 0;
   const activeSessions = new Set<string>();
   let lastLimit = defaultExecutionConcurrency();
-  const consultations = new Map<string, { signal: AbortSignal; controller: AbortController; running: boolean }>();
+  const consultations = new Map<string, { signal: AbortSignal; controller: AbortController; running: boolean; historyOnly?: boolean }>();
   let accountChange: { id?: string; all?: boolean } | undefined;
   const runner = async (model?: string) => accounts ? accounts.runner((await accounts.select(model)).account.id) : codex;
   const pendingTools = new Map<string, { resolve: (result: CodexToolResult) => void; maxResponseChars: number; acceptsImage: boolean }>();
@@ -211,7 +211,8 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
     if (consultation) {
       if (!parent || parent.signal.aborted || parent.running || !active.has(parent.controller) ||
         !request.body.ephemeral || request.body.sessionId || request.body.sessionSlot || request.body.workDirectoryId ||
-        request.body.toolDefinitions?.some(tool => tool.name === 'consult_specialist')) throw new BridgeError('Консультация недоступна.', 409);
+        (parent.historyOnly && request.body.toolDefinitions?.length) ||
+        request.body.toolDefinitions?.some(tool => tool.name === 'consult_specialist' || tool.name==='fastkore_history_search')) throw new BridgeError('Консультация недоступна.', 409);
     } else if (activeJobs >= limit || (session && activeSessions.has(session))) {
       // Sent directly: a pre-hijack throw would lose the specific reason to the generic handler.
       return reply.code(409).send({ error: 'Исполнитель занят. Дождитесь завершения задания.' });
@@ -267,9 +268,10 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
           if (nativeFiles && name === jobFilesTool.name) return { success: true, text: await useJobFiles(job, args, AbortSignal.any([signal, runSignal])) };
           if (!toolDefinitions?.some(tool => tool.name === name)) return { success: false, text: 'Инструмент не разрешён для этого запроса.' };
           const id = randomUUID();
-          const stop = AbortSignal.any([signal, runSignal, AbortSignal.timeout(name === 'consult_specialist' ? 195_000 :
+          const readsHistory = name === 'fastkore_history_search';
+          const stop = AbortSignal.any([signal, runSignal, AbortSignal.timeout(name === 'consult_specialist' || readsHistory ? 195_000 :
             (name.startsWith('fastkore_cli_') || name.startsWith('freecad_') || name === 'fastkore_read_attachment') ? 125_000 : 45_000)]);
-          if (name === 'consult_specialist') consultations.set(id, { signal: stop, controller, running: false });
+          if (name === 'consult_specialist' || readsHistory) consultations.set(id, { signal: stop, controller, running: false, historyOnly:readsHistory });
           const requestedLimit = name === 'fastkore_cli_execute' && args && typeof args === 'object'
             ? (args as Record<string, unknown>).maxResponseChars : undefined;
           const maxResponseChars = isFastkoreCliResponseLimit(requestedLimit) ? requestedLimit : defaultToolResponseChars;

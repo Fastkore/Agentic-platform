@@ -1,3 +1,4 @@
+import { utils, write } from 'xlsx';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:https';
@@ -172,7 +173,10 @@ test('Fastkore MCP forwards native tool schemas and arguments, isolates SSO sess
 
 test('Fastkore reads only files listed on the requested card or comment, using a separate WebAPI token', async () => {
   const tls = testCertificate(), card = randomUUID(), comment = randomUUID(), component = randomUUID(), commentComponent = randomUUID();
-  const jpgId = randomUUID(), pdfId = randomUUID();
+  const jpgId = randomUUID(), pdfId = randomUUID(), xlsId = randomUUID();
+  const book = utils.book_new();
+  utils.book_append_sheet(book, utils.aoa_to_sheet([['Сальдо', 3290]]), 'Акт сверки');
+  const spreadsheet = write(book, { bookType: 'biff8', type: 'buffer' });
   const jpg = Buffer.from('ffd8ffe0ffd9', 'hex');
   let pdfText = '%PDF-1.4\n';
   const stream = 'BT /F1 12 Tf 10 100 Td (Material 42) Tj ET\n';
@@ -200,7 +204,7 @@ test('Fastkore reads only files listed on the requested card or comment, using a
       const fileId = url.searchParams.get('fileGuid')!;
       downloads.push(fileId);
       if (redirect) return res.writeHead(302, { Location: '/other' }).end();
-      return res.end(fileId === jpgId ? jpg : pdfText);
+      return res.end(fileId === jpgId ? jpg : fileId === xlsId ? spreadsheet : pdfText);
     }
     let text = ''; for await (const chunk of req) text += chunk;
     const body = JSON.parse(text);
@@ -222,7 +226,7 @@ test('Fastkore reads only files listed on the requested card or comment, using a
     const files = componentGuid === component && objectGuid === card
       ? [{ Guid: jpgId, Name: 'screen.jpg', IsFolder: false, DownloadUrl: 'https://untrusted.test/' }]
       : componentGuid === commentComponent && objectGuid === comment
-        ? [{ Guid: pdfId, Name: 'math.pdf', IsFolder: false }] : [];
+        ? [{ Guid: pdfId, Name: 'math.pdf', IsFolder: false }, { Guid: xlsId, Name: 'акт.XLS', IsFolder: false }] : [];
     return rpc({ content: [{ type: 'text', text: JSON.stringify(files) }] });
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -249,10 +253,14 @@ test('Fastkore reads only files listed on the requested card or comment, using a
     assert.equal(pdf.success, true, pdf.text);
     assert.match(pdf.text, /Material 42/);
     assert.deepEqual(audiences, ['fastkore-mcp', 'fastkore-webapi']);
-    assert.deepEqual(downloads, [jpgId, pdfId]);
+    const act = await read(commentComponent, comment, xlsId);
+    assert.equal(act.success, true, act.text);
+    assert.match(act.text, /Лист: Акт сверки/);
+    assert.match(act.text, /Сальдо \| 3290/);
+    assert.deepEqual(downloads, [jpgId, pdfId, xlsId]);
     redirect = true;
     assert.equal((await read(commentComponent, comment, pdfId)).success, false);
-    assert.deepEqual(downloads, [jpgId, pdfId, pdfId]);
+    assert.deepEqual(downloads, [jpgId, pdfId, xlsId, pdfId]);
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));

@@ -9,7 +9,7 @@ import { BridgeError } from './store.js';
 export const attachmentTool = {
   type: 'function' as const,
   name: 'fastkore_read_attachment',
-  description: 'Читает файл, прикреплённый к записи Fastkore, например PDF или JPG. Сначала получите список через fastkore_GetObjectFiles для самой карточки и отдельно для нужного комментария. Для чтения укажите GUID из списка соответствующей записи. Текст и картинки внутри HTML читает fastkore_cli_html_show.',
+  description: 'Читает файл, прикреплённый к записи Fastkore, например XLS, XLSX, PDF или JPG. Сначала получите список через fastkore_GetObjectFiles для самой карточки и отдельно для нужного комментария. Для чтения укажите GUID из списка соответствующей записи. Текст и картинки внутри HTML читает fastkore_cli_html_show.',
   inputSchema: { type: 'object', additionalProperties: false, required: ['componentGuid', 'objectGuid', 'fileGuid'],
     properties: Object.fromEntries(['componentGuid', 'objectGuid', 'fileGuid'].map(key => [key, { type: 'string', format: 'uuid' }])) },
 };

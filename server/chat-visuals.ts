@@ -7,6 +7,7 @@ const limits = { payload: 32_000, blocks: 6, metrics: 8, points: 32, columns: 12
 export const chatVisualInstructions = [
   'Если нужен график, набор показателей или таблица, кратко объясни вывод обычным текстом и добавь один блок ```fastkore-visual в конце ответа. Закрой его строкой ```. Внутри только JSON без комментариев.',
   'Формат: {"version":1,"blocks":[{"type":"metrics","items":[{"label":"Заказы","value":42}]},{"type":"chart","title":"Заказы по неделям","unit":"шт.","points":[{"label":"1-я неделя","value":42}]},{"type":"table","title":"Заказы","columns":["Номер","Сумма"],"rows":[["A-123",12000]]}]}.',
+  'Когда есть естественное продолжение, сам придумай один короткий следующий вопрос от лица сотрудника по конкретному результату ответа, на языке чата. Ориентир — одна-две строки, до 180 символов. Помести его в необязательное поле nextQuestion того же JSON. Если визуализации нет, укажи blocks: []. Подсказку не дублируй в тексте ответа. Если продолжение не требуется, пропусти поле.',
   'Выбирай нужные блоки. График столбчатый. Числа передавай числами без форматирования, единицу измерения передавай отдельно в unit. Ячейки таблицы — строки, числа, true/false или null. Число ячеек строки должно точно совпадать с числом колонок.',
   `Лимиты: до ${limits.blocks} блоков, ${limits.metrics} показателей, ${limits.points} точек графика, ${limits.columns} колонок и ${limits.rows} строк таблицы. Это формат передачи данных интерфейсу. Данные визуализации подчиняются тем же правилам публикации, что и текст ответа. Укажи источник и период, когда они известны. Если данных не хватает для фактических показателей, объясни, каких данных не хватает.`,
 ].join('\n');
@@ -68,25 +69,27 @@ function decodeVisuals(payload: string[]) {
   if (raw.length > limits.payload) return;
   let value: unknown;
   try { value = JSON.parse(raw); } catch { return; }
-  if (!record(value) || value.version !== 1 || !list(value.blocks, limits.blocks)) return;
+  if (!record(value) || value.version !== 1 || !Array.isArray(value.blocks) || value.blocks.length > limits.blocks) return;
   const blocks = value.blocks.map(decodeBlock);
-  if (blocks.every(block => block !== undefined)) return blocks;
+  if (!blocks.every(block => block !== undefined)) return;
+  const nextQuestion = label(value.nextQuestion, 180)?.replace(/\s+/g, ' ');
+  return { visuals: blocks.length ? blocks : undefined, nextQuestion };
 }
 
-export function splitChatVisuals(reply: string, streaming = false): { text: string; visuals?: ChatVisual[] } {
+export function splitChatVisuals(reply: string, streaming = false): { text: string; visuals?: ChatVisual[]; nextQuestion?: string } {
   if (!reply.includes(fenceName)) return { text: reply };
   const visible: string[] = [];
-  let opened: string | undefined, payload: string[] | undefined, visuals: ChatVisual[] | undefined, found = false;
+  let opened: string | undefined, payload: string[] | undefined, metadata: ReturnType<typeof decodeVisuals>, found = false;
   for (const line of reply.split('\n')) {
     const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
     if (opened) {
       const closes = fence && fence[1][0] === opened[0] && fence[1].length >= opened.length && !fence[2].trim();
       if (closes) {
-        if (payload && !streaming && !visuals) visuals = decodeVisuals(payload);
+        if (payload && !streaming && !metadata) metadata = decodeVisuals(payload);
         if (!payload) visible.push(line);
         opened = payload = undefined;
       } else if (payload) {
-        if (!streaming && !visuals) payload.push(line);
+        if (!streaming && !metadata) payload.push(line);
       } else visible.push(line);
     } else if (fence) {
       opened = fence[1];
@@ -96,7 +99,7 @@ export function splitChatVisuals(reply: string, streaming = false): { text: stri
   }
   if (!found) return { text: reply };
   const text = visible.join('\n').trim();
-  return { text: text || (!streaming && !visuals ? 'Не удалось показать визуализацию.' : ''), visuals };
+  return { text: text || (!streaming && !metadata?.visuals ? 'Не удалось показать визуализацию.' : ''), visuals: metadata?.visuals, ...(metadata?.nextQuestion && { nextQuestion: metadata.nextQuestion }) };
 }
 
 export function chatVisualPublicationText(visuals: ChatVisual[]) {

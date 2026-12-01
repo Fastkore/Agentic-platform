@@ -1482,3 +1482,7 @@ label.active-status-chip {
 }
 
 @media (max-width: 460px) { .team-table th:first-child, .team-table th:nth-child(2) { width: auto; } .team-table tbody tr { padding: 16px; } .audit-summary, .audit-filters { gap: 10px; } .audit-metric { padding: 12px; gap: 8px; } .audit-metric p { flex-wrap: wrap; gap: 4px 8px; } .audit-metric strong { font-size: 22px; } .audit-intro { margin-top: 0; } }
+.conversation-match { padding: .65rem 0; overflow-wrap: anywhere; }
+.conversation-match blockquote { margin: .4rem 0; padding-inline-start: .7rem; border-inline-start: 2px solid currentColor; white-space: pre-wrap; }
+.conversation-match p { margin: .35rem 0; }
+.conversation-message[data-source-target] { outline: 2px solid currentColor; outline-offset: 3px; }

@@ -22,11 +22,12 @@ function mentionAt(text: string, caret: number): Mention | null {
   return { start: caret - query.length - 1, end: caret + suffix.length, query };
 }
 
-export function ComposerInput({ input, draft, placeholder, editable, pickerEnabled, agents, specialistId,
+export function ComposerInput({ input, draft, placeholder, suggestion, editable, pickerEnabled, agents, specialistId,
   onDraft, onSpecialist, onSend, onPaste, controls }: {
   input: RefObject<HTMLTextAreaElement | null>;
   draft: string;
   placeholder: string;
+  suggestion?: string;
   editable: boolean;
   pickerEnabled: boolean;
   agents: AgentSummary[];
@@ -37,6 +38,8 @@ export function ComposerInput({ input, draft, placeholder, editable, pickerEnabl
   onPaste: ClipboardEventHandler<HTMLTextAreaElement>;
   controls: (pickerButton: ReactNode) => ReactNode;
 }) {
+  const [dismissed, setDismissed] = useState<string>();
+  useEffect(() => setDismissed(undefined), [suggestion]);
   const listId = useId();
   const menu = useRef<HTMLDivElement>(null);
   const nextCaret = useRef<number | null>(null);
@@ -44,6 +47,7 @@ export function ComposerInput({ input, draft, placeholder, editable, pickerEnabl
   const [active, setActive] = useState(0);
   const [placement, setPlacement] = useState<CSSProperties>();
   const expanded = pickerEnabled && !!mention;
+  const hint = editable && !expanded && !draft && suggestion !== dismissed ? suggestion : undefined;
   const query = mention?.query.toLocaleLowerCase('ru').replaceAll('ё', 'е') ?? '';
   const matches = expanded ? agents.filter(agent => agent.name.toLocaleLowerCase('ru').replaceAll('ё', 'е').includes(query)) : [];
   const activeIndex = Math.min(active, matches.length - 1);
@@ -51,7 +55,7 @@ export function ComposerInput({ input, draft, placeholder, editable, pickerEnabl
 
   useLayoutEffect(() => {
     if (input.current) resizeComposer(input.current);
-  }, [draft, input]);
+  }, [draft, input, hint]);
 
   useLayoutEffect(() => {
     const textarea = input.current;
@@ -133,6 +137,13 @@ export function ComposerInput({ input, draft, placeholder, editable, pickerEnabl
 
   function handleKeys(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing) return;
+    if (hint && event.key === 'Escape') { setDismissed(hint); return; }
+    if (hint && event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      nextCaret.current = hint.length;
+      onDraft(hint);
+      return;
+    }
     if (expanded) {
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation(); setMention(null); return;
@@ -168,7 +179,7 @@ export function ComposerInput({ input, draft, placeholder, editable, pickerEnabl
       <button type="button" className="workspace-icon" aria-label="Убрать агента" title="Убрать агента"
         disabled={!editable} onClick={() => { onSpecialist(); input.current?.focus(); }}><X size={14} /></button>
     </div>}
-    <textarea ref={input} rows={2} value={draft} placeholder={placeholder} disabled={!editable} aria-label="Сообщение Codex"
+    <textarea ref={input} rows={2} value={draft} placeholder={hint ? hint + '  ⇥ Tab' : placeholder} aria-description={hint ? 'Нажмите Tab, чтобы принять подсказку, или Escape, чтобы скрыть.' : undefined} disabled={!editable} aria-label="Сообщение Codex"
       aria-autocomplete="list" aria-controls={expanded ? listId : undefined}
       aria-activedescendant={activeIndex >= 0 ? listId + '-' + activeIndex : undefined}
       onChange={event => {

@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { hideAttachedOutputLinks } from '../client/chat-markdown.js';
+import { ChatMarkdown } from '../client/ChatMarkdown.js';
 
 const origin = 'https://agents.example.test';
 const output = '/runner/jobs/00112233-4455-6677-8899-aabbccddeeff/output/';
@@ -36,4 +37,17 @@ test('the Fastkore view keeps contextual text and links to other files or websit
   assert.match(html, /href="[^"]+\/notes\.txt"/);
   assert.match(html, /href="https:\/\/other\.example\.test\//);
   assert.match(html, /href="\/manual\/draft\.eml"/);
+});
+
+test('chat Markdown exposes only valid Fastkore card links to native navigation', () => {
+  const set = '00112233-4455-6677-8899-aabbccddeeff', entity = '00112233-4455-6677-8899-aabbccddee00';
+  const uri = `fastkore://ERP/Main/ShowEntity?entitySet=${set}&entity=${entity}`;
+  const text = `[Заказ №1597](${uri}) [Другой переход](${uri.replace('ShowEntity', 'OtherAction')}) [Веб-сайт](https://example.test/)`;
+  const renderAnswer = (fastkoreInstallationId?: string) =>
+    renderToStaticMarkup(createElement(ChatMarkdown, { text, origin, fastkoreInstallationId }));
+  const html = renderAnswer('erp');
+  assert.match(html, /<button[^>]+title="fastkore:\/\/ERP\/Main\/ShowEntity\?[^>]+>Заказ №1597<\/button>/);
+  assert.doesNotMatch(html, /OtherAction/);
+  assert.match(html, /href="https:\/\/example\.test\/"/);
+  assert.doesNotMatch(renderAnswer(), /<button|href="fastkore:/);
 });

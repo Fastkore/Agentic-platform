@@ -35,6 +35,38 @@ async function xlsxText(archive: Buffer) {
   }).join('\n\n').slice(0, 8000);
 }
 
+async function xlsText(bytes: Buffer) {
+  if (bytes.readUInt16LE(0) === 0x4b50) return xlsxText(bytes);
+  const ole = bytes.subarray(0, 8).equals(Buffer.from('d0cf11e0a1b11ae1', 'hex'));
+  const biff = [0x0009, 0x0209, 0x0409, 0x0809].includes(bytes.readUInt16LE(0));
+  if (!ole && !biff) throw new Error('Invalid legacy workbook');
+  const { read, utils } = await import('xlsx');
+  const book = read(bytes, { type: 'buffer', cellFormula: false, cellHTML: false, bookVBA: false });
+  const lines: string[] = [];
+  for (const name of book.SheetNames.slice(0, 6)) {
+    const sheet = book.Sheets[name];
+    if (!sheet?.['!ref']) continue;
+    const { s, e } = utils.decode_range(sheet['!ref']);
+    lines.push('Лист: ' + name);
+    for (let r = s.r; r <= e.r; r++) {
+      if (r === s.r + 20 && e.r - s.r >= 25) {
+        lines.push('[Промежуточные строки пропущены]');
+        r = e.r - 4;
+      }
+      const cells = [];
+      for (let c = s.c; c <= Math.min(e.c, s.c + 15); c++) {
+        const cell = sheet[utils.encode_cell({ r, c })];
+        cells.push(cell ? utils.format_cell(cell).slice(0, 250) : '');
+      }
+      lines.push(cells.join(' | '));
+    }
+    if (e.c - s.c >= 16) lines.push('[Показаны первые 16 столбцов]');
+  }
+  if (book.SheetNames.length > 6) lines.push('[Показаны первые 6 листов]');
+  const text = lines.join('\n');
+  return text.length > 8000 ? text.slice(0, 7950) + '\n[Выдержка сокращена]' : text;
+}
+
 async function readPdf(data: Uint8Array, imagePages: number) {
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const pdfRoot = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json')).replaceAll('\\', '/');
@@ -68,4 +100,4 @@ async function readPdf(data: Uint8Array, imagePages: number) {
   } finally { await task.destroy(); }
 }
 const { kind, input, pages } = workerData;
-parentPort!.postMessage(kind === 'xlsx' ? await xlsxText(Buffer.from(input)) : await readPdf(input,kind === 'drawing' ? pages : 0));
+parentPort!.postMessage(kind === 'xls' ? await xlsText(Buffer.from(input)) : kind === 'xlsx' ? await xlsxText(Buffer.from(input)) : await readPdf(input,kind === 'drawing' ? pages : 0));

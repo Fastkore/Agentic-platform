@@ -28,7 +28,8 @@
     "remark-gfm": "4.0.1",
     "saxen": "11.2.0",
     "three": "0.187.0",
-    "unzipper-esm": "0.13.3"
+    "unzipper-esm": "0.13.3",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.5",

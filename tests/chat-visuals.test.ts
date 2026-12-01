@@ -30,3 +30,11 @@ test('invalid or incomplete visual output never leaks into the displayed text', 
   assert.equal(splitChatVisuals(unsafeNumber).visuals, undefined);
   assert.equal(splitChatVisuals('Итог\n```fastkore-visual\n{"version":1', true).text, 'Итог');
 });
+
+test('the model can suggest a draft question without visual blocks or visible metadata', () => {
+  const question = 'Какое сальдо на конец года?';
+  const reply = 'Акт получен.\n\n```fastkore-visual\n' + JSON.stringify({ version: 1, blocks: [], nextQuestion: question }) + '\n```';
+  assert.equal(splitChatVisuals(reply, true).text, 'Акт получен.');
+  assert.deepEqual(splitChatVisuals(reply), { text: 'Акт получен.', visuals: undefined, nextQuestion: question });
+  assert.equal(splitChatVisuals(reply.replace(question, 'я'.repeat(181))).nextQuestion, undefined);
+});

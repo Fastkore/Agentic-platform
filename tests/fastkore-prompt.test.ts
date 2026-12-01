@@ -57,3 +57,15 @@ test('per-agent capabilities and screen determine available read routes', () => 
   assert.match(fastkorePrompt(undefined, undefined, true), /Контекст открытой папки пока недоступен/);
   assert.equal(fastkorePrompt(undefined), '');
 });
+
+test('Fastkore agents receive the link workflow for search results and the native link for the open card', () => {
+  const list = render({}, cli, 'fastkore_cli_card_link');
+  assert.match(list, /вызови fastkore_cli_card_link.*entitySetId, entityId/);
+  assert.match(list, /\[название или номер карточки\]\(URL\)/);
+  assert.doesNotMatch(list, /Для MCP|Готовая прямая ссылка/);
+  const entity_uri = `fastkore://ERP/Main/ShowEntity?entitySet=${set}&entity=${selected}`;
+  const card = render({ view: 'card', entity_uri });
+  assert.ok(card.includes('на открытую карточку (данные Fastkore): ' + JSON.stringify(entity_uri)));
+  assert.doesNotMatch(card, /вызови fastkore_cli_card_link/);
+  assert.ok(!render({ view: 'card', entity_uri: entity_uri.replace(selected, owner) }).includes('fastkore://'));
+});

@@ -235,7 +235,7 @@ export class CodexClient implements CodexRunner {
     signal.throwIfAborted();
     if (request.imageUrls?.length && !this.acceptsImages) throw new BridgeError(chatImagesUnsupportedProvider, 422);
     if (request.imageUrls?.length || request.tools || request.consultation || registerSteering && this.mode === 'worker') {
-      if (this.mode !== 'worker' && request.tools?.definitions.some(tool => !['consult_specialist', personalInstructionsTool].includes(tool.name))) throw new BridgeError('Эти инструменты доступны только в изолированном исполнителе.', 403);
+      if (this.mode !== 'worker' && request.tools?.definitions.some(tool => !['consult_specialist', personalInstructionsTool, 'fastkore_history_search'].includes(tool.name))) throw new BridgeError('Эти инструменты доступны только в изолированном исполнителе.', 403);
       return this.runWithTools(request, request.tools, onEvent, signal, registerSteering);
     }
     const child = this.start(request.cliPath, buildArguments(request, this.mode, this.provider), request.workspace);
@@ -344,6 +344,10 @@ export class CodexClient implements CodexRunner {
           continue;
         }
         if (typeof message.id === 'number' && message.id > 100) continue;
+        if (message.id === 2 && request.sessionId && /no rollout found for thread id|thread (?:with id .* )?not found/i.test(String(message.error?.message))) {
+          // thread/resume failed before turn/start. No user request or ERP operation has run.
+          throw new BridgeError(missingNativeSession,503);
+        }
         if (message.id !== undefined && message.error) throw new BridgeError('Codex отклонил запуск через App Server.', 502);
         if (message.id === 1) {
           server.send({ method: 'initialized' });
@@ -404,3 +408,4 @@ export class CodexClient implements CodexRunner {
     }
   }
 }
+export const missingNativeSession = 'Сохранённая сессия Codex отсутствует.';

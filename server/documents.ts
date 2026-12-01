@@ -39,13 +39,13 @@ export async function projectFilePath(project: Project, attachment: Attachment) 
   } catch { throw missing(); }
 }
 export function supportsDocumentText(name: string) {
-  return ['.txt', '.md', '.json', '.xml', '.log', '.xlsx', '.csv', '.tsv', '.pdf'].includes(path.extname(name).toLowerCase());
+  return ['.txt', '.md', '.json', '.xml', '.log', '.xls', '.xlsx', '.csv', '.tsv', '.pdf'].includes(path.extname(name).toLowerCase());
 }
 let activePreviews = 0;
 type DrawingPages = { pages: number; images: string[] };
 export function documentPreview(kind: 'drawing', input: Buffer, pages: number): Promise<DrawingPages>;
-export function documentPreview(kind: 'pdf' | 'xlsx', input: Buffer): Promise<string>;
-export async function documentPreview(kind: 'pdf' | 'xlsx' | 'drawing', input: Buffer, pages = 0) {
+export function documentPreview(kind: 'pdf' | 'xls' | 'xlsx', input: Buffer): Promise<string>;
+export async function documentPreview(kind: 'pdf' | 'xls' | 'xlsx' | 'drawing', input: Buffer, pages = 0) {
   if (activePreviews >= 2) throw new BridgeError('Предпросмотр документов занят.', 429);
   activePreviews++;
   let worker: Worker | undefined;
@@ -54,12 +54,12 @@ export async function documentPreview(kind: 'pdf' | 'xlsx' | 'drawing', input: B
     const script = new URL(import.meta.url.endsWith('.ts') ? './document-preview.ts' : './document-preview.js', import.meta.url);
     worker = new Worker(script, {
       workerData: { kind, input, pages },
-      resourceLimits: { maxOldGenerationSizeMb: kind === 'xlsx' ? 96 : 192, maxYoungGenerationSizeMb: 24, stackSizeMb: 4 },
+      resourceLimits: { maxOldGenerationSizeMb: kind === 'xlsx' || kind === 'xls' ? 96 : 192, maxYoungGenerationSizeMb: 24, stackSizeMb: 4 },
     });
     const preview = worker;
     return await new Promise<string | DrawingPages>((resolve, reject) => {
       const invalid = () => new BridgeError('Документ повреждён или превышает лимиты предпросмотра.', 422);
-      timer = setTimeout(() => reject(invalid()), kind === 'xlsx' ? 5000 : 15000);
+      timer = setTimeout(() => reject(invalid()), kind === 'xlsx' || kind === 'xls' ? 5000 : 15000);
       preview.once('message', resolve);
       preview.once('error', () => reject(invalid()));
       preview.once('exit', () => reject(invalid()));
@@ -73,7 +73,7 @@ export async function documentText(file: string, contents?: Buffer): Promise<str
   if ((contents?.length ?? (await stat(file)).size) > 25 * 1024 * 1024) return '[Файл слишком большой для выдержки]';
   const ext = path.extname(file).toLowerCase();
   if (ext === '.xlsx' || ext === '.pdf') return documentPreview(ext === '.xlsx' ? 'xlsx' : 'pdf', contents ?? await readFile(file));
-  if (ext === '.xls') return '[Вложение сохранено. Автоматическая выдержка из старого XLS недоступна. Для выдержки нужна копия в формате XLSX.]';
+  if (ext === '.xls') return documentPreview('xls', contents ?? await readFile(file));
   if (ext === '.csv' || ext === '.tsv') {
     const raw = (contents?.toString('utf8') ?? await readFile(file, 'utf8')).slice(0, 256_000);
     const delimiter = ext === '.tsv' ? '\t' : (raw.split('\n')[0]?.split(';').length ?? 0) > (raw.split('\n')[0]?.split(',').length ?? 0) ? ';' : ',';
@@ -83,7 +83,7 @@ export async function documentText(file: string, contents?: Buffer): Promise<str
   return '[Путь передан Codex. Автоматическая выдержка этого формата не поддерживается]';
 }
 export async function buildContext(directory: string, attachments: Attachment[], includeProject: boolean, signal: AbortSignal) {
-  const files = attachments.flatMap(a => a.path ? [a.path] : []); const supported = new Set(['.xlsx', '.csv', '.tsv', '.pdf']);
+  const files = attachments.flatMap(a => a.path ? [a.path] : []); const supported = new Set(['.xls', '.xlsx', '.csv', '.tsv', '.pdf']);
   async function walk(folder: string, depth: number) {
     if (depth > 2 || files.length >= 8) return;
     for (const entry of await readdir(folder, { withFileTypes: true }).catch(() => [])) {

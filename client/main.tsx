@@ -169,11 +169,39 @@ async function copy(text: string) {
 }
 const requestId = () => globalThis.crypto?.randomUUID?.() ?? `web-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const focusControls = 'a, button, input, textarea, select, label, summary, dialog, [contenteditable], [tabindex], [role="button"], [role="option"]';
-type DraftAttachment = Attachment & { local?: { file: File; preview?: string; uploaded?: { projectId: string; id: string } } };
+type DraftAttachment = Attachment & { previewFile?: File; local?: { file: File; preview?: string; uploaded?: { projectId: string; id: string } } };
 type ScreenshotRequest = { id: string; slot: string; timer: ReturnType<typeof setTimeout> };
 const maxDraftAttachments = 8;
 const draftAttachmentLimit = 'К вопросу можно прикрепить до 8 файлов.';
 const clipboardImageExtensions: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+
+type ImagePreview = { name: string; preview: string };
+
+function DraftImageThumb({ name, file, sourceUrl, preview, open }: {
+  name: string; file?: File; sourceUrl?: string; preview?: string; open: (image: ImagePreview) => void;
+}) {
+  const [loaded, setLoaded] = useState<string>();
+  useEffect(() => {
+    setLoaded(undefined);
+    if (preview || (!file && !sourceUrl)) return;
+    const controller = new AbortController();
+    const reader = new FileReader();
+    reader.onload = () => { if (!controller.signal.aborted && typeof reader.result === 'string') setLoaded(reader.result); };
+    async function read() {
+      const blob = file ?? await api<Blob>(sourceUrl!, { signal: controller.signal }, 'blob');
+      const ext = name.split('.').pop()?.toLowerCase();
+      const mime = Object.hasOwn(clipboardImageExtensions, blob.type) ? blob.type :
+        Object.keys(clipboardImageExtensions).find(type => clipboardImageExtensions[type] === (ext === 'jpeg' ? 'jpg' : ext));
+      if (mime && !controller.signal.aborted) reader.readAsDataURL(blob.slice(0, blob.size, mime));
+    }
+    void read().catch(() => {});
+    return () => { controller.abort(); reader.abort(); };
+  }, [file, sourceUrl, name, preview]);
+  const src = preview ?? loaded;
+  if (!src) return <FileText size={14} />;
+  return <button type="button" className="draft-screenshot-thumb" title="Просмотреть изображение"
+    aria-label={'Просмотреть ' + name} onClick={() => open({ name, preview: src })}><img src={src} alt="" /></button>;
+}
 
 async function uploadChatAttachment(projectId: string, file: File, chatId?: string) {
   const form = new FormData();
@@ -228,7 +256,7 @@ function App() {
   const [panel, setPanel] = useState<'settings' | 'project' | 'project-settings' | 'project-instructions' | 'search' | 'archive' | 'assistant-archive' | 'related' | 'rename-chat' | 'reset-chat' | 'share-chat' | 'chat-files' | null>(null);
   const [renameDraft, setRenameDraft] = useState<{ projectId: string; chatId: string; title: string; destinationId?: string }>();
   const [modelPreview, setModelPreview] = useState<{ name: string; url: string; format: PreviewModelFormat }>();
-  const [screenshotPreview, setScreenshotPreview] = useState<{ file: File; preview: string }>();
+  const [screenshotPreview, setScreenshotPreview] = useState<ImagePreview>();
   const projectFromComposer = useRef(false);
   const [previewProjectSection, setPreviewProjectSection] = useState<'specialists' | 'roles'>();
   const [matrixTarget, setMatrixTarget] = useState<MatrixTarget>();
@@ -245,6 +273,11 @@ function App() {
   const agentInstructions = instructionsDraft ?? savedInstructions;
   const openedFastkoreSettings = useRef(false);
   const [sidebarOpen, setSidebarOpen] = useState(false), [searchQuery, setSearchQuery] = useState(''), [searchLoading, setSearchLoading] = useState(false);
+  const [historyResults,setHistoryResults]=useState<ConversationHit[]>([]);
+  const [historyPending,setHistoryPending]=useState(false);
+  const [sourceTarget,setSourceTarget]=useState<{chatId:string;messageId:string}>();
+  const sourceRequest=useRef(0);
+  const openedSource=useRef('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('bridge-sidebar-collapsed') === '1');
   const sidebarCollapseButton = useRef<HTMLButtonElement>(null), sidebarExpandButton = useRef<HTMLButtonElement>(null);
   const accountMenu = useRef<HTMLDetailsElement>(null);
@@ -455,6 +488,7 @@ function App() {
   }
   useEffect(() => () => { if (screenshotRequest.current) clearTimeout(screenshotRequest.current.timer); }, []);
   function clearLogin() {
+    sourceRequest.current++; openedSource.current=''; setHistoryResults([]); setSourceTarget(undefined);
     finishScreenshotRequest(); setReadySession(null); setScreenshotPreview(undefined); setUnassignedChats([]);
     authEpoch++; browserSession = false; csrfToken = ''; sessionUserId = ''; sendAttempt.current = null; setErpAuth(null); currentErpContext.current = {}; autoOpenRelated.current = undefined; homeAutoOpenedAssistant.current = false; pendingHomeAssistant.current = false; setErpChatKey(undefined); setRelatedChats(undefined); setContextProblem(undefined); setAgentCatalog(undefined); setCatalog(null); setModelError(''); accessKey = ''; sessionStorage.removeItem('bridge-key'); localStorage.removeItem('bridge-project'); localStorage.removeItem('bridge-chat'); setLoggedIn(false); setUser(null); setStatus(null); setProjects([]); setChatLists({}); setOpenProjects({}); setShowAll({}); setSidebarOpen(false); setChat(null); setModelPreview(undefined); setDrafts({}); setFiles({}); setSpecialists({}); setSubscription(null); setPanel(null); setProjectId(''); setChatId(''); setDiagnostics(''); setPasswordInput('');
   }
@@ -587,6 +621,10 @@ function App() {
   useEffect(() => { const restored = (event: PageTransitionEvent) => { if (event.persisted && browserSession) location.reload(); }; window.addEventListener('pageshow', restored); return () => window.removeEventListener('pageshow', restored); }, []);
   function navigateTo(project: string, conversation = '') {
     if (selected.current.projectId !== project || selected.current.chatId !== conversation) {
+      if(openedSource.current && openedSource.current!==conversation) {
+        openedSource.current='';setSourceTarget(undefined);
+        if(location.hash.startsWith('#conversation/')) history.replaceState(null,'',location.pathname+location.search);
+      }
       selected.current = { projectId: project, chatId: conversation };
       setProjectId(project);
       setChatId(conversation);
@@ -730,6 +768,40 @@ function App() {
       .catch(fail)
       .finally(() => setSearchLoading(false));
   }
+  useEffect(()=>{
+    setHistoryResults([]);
+    if(panel!=='search' || !searchQuery.trim() || !user) {setHistoryPending(false);return;}
+    let active=true;
+    setHistoryPending(true);
+    const timer=setTimeout(()=>{
+      post<ConversationHit[]>('/api/conversations/search',{query:searchQuery.trim().slice(0,320),context:currentErpContext.current.snapshot})
+        .then(rows=>{if(active)setHistoryResults(rows);}).catch(e=>{if(active)fail(e);})
+        .finally(()=>{if(active)setHistoryPending(false);});
+    },180);
+    return ()=>{active=false;clearTimeout(timer);};
+  },[panel,searchQuery,user?.id,contextVersion]);
+  async function openConversationSource(chatKey:string,messageKey:string) {
+    const serial=++sourceRequest.current;
+    try {
+      const source=await api<ConversationHit>('/api/conversations/'+encodeURIComponent(chatKey)+'/messages/'+encodeURIComponent(messageKey));
+      if(serial!==sourceRequest.current)return;
+      openedSource.current=source.chatId;
+      navigateWorkspace(source.projectId,source.chatId);
+      setPanel(null);stick.current=false;setSourceTarget(source);
+      history.replaceState(null,'','#conversation/'+encodeURIComponent(source.chatId)+'/'+encodeURIComponent(source.messageId));
+    } catch(e) {if(serial===sourceRequest.current){setSourceTarget(undefined);fail(e);}}
+  }
+  useEffect(()=>{
+    if(!loggedIn || !user || !status)return;
+    const open=()=>{const match=/^#conversation\/([\w-]+)\/([\w-]+)$/.exec(location.hash);if(match)void openConversationSource(match[1],match[2]);};
+    open();window.addEventListener('hashchange',open);
+    return ()=>window.removeEventListener('hashchange',open);
+  },[loggedIn,user?.id,!!status]);
+  useEffect(()=>{
+    if(sourceTarget?.chatId!==chat?.id || !sourceTarget)return;
+    const target=scroll.current?.querySelector<HTMLElement>('[data-source-id="'+CSS.escape(sourceTarget.messageId)+'"]');
+    target?.focus({preventScroll:true});target?.scrollIntoView({block:'center'});
+  },[sourceTarget,chat?.id]);
   useEffect(() => {
     if (authSource === 'local' && !embedded && loggedIn) {
       localStorage.setItem('bridge-project', projectId);
@@ -782,9 +854,9 @@ function App() {
         }
         const previousChat = selected.current.chatId;
         if (p === assistantProjectId && state.assistantAvailable) {
-          if (previousChat && !assistantConversations.some(c => c.id === previousChat)) navigateTo(assistantProjectId, assistantConversations[0]?.id ?? '');
+          if (previousChat && openedSource.current!==previousChat && !assistantConversations.some(c => c.id === previousChat)) navigateTo(assistantProjectId, assistantConversations[0]?.id ?? '');
           const c = selected.current.chatId;
-          if (c && assistantConversations.some(item => item.id === c)) {
+          if (c && (openedSource.current===c || assistantConversations.some(item => item.id === c))) {
             const detail = await api<ChatView>(chatApiBase(assistantProjectId, c), { revalidate: chatSnapshot });
             if (!disposed && selected.current.projectId === assistantProjectId && selected.current.chatId === c) setChat(detail);
           }
@@ -794,9 +866,9 @@ function App() {
           if (selected.current.chatId !== previousChat) return;
           setChatLists(old => old[p] === conversations ? old : { ...old, [p]: conversations });
           const fallback = currentErpContext.current.active ? undefined : conversations.find(item => !item.linkedToFastkore);
-          if ((previousChat || fallback) && !conversations.some(c => c.id === previousChat)) navigateTo(p, fallback?.id ?? '');
+          if ((previousChat || fallback) && (!previousChat || openedSource.current!==previousChat) && !conversations.some(c => c.id === previousChat)) navigateTo(p, fallback?.id ?? '');
           const c = selected.current.chatId;
-          if (c && conversations.some(item => item.id === c)) {
+          if (c && (openedSource.current===c || conversations.some(item => item.id === c))) {
             const detail = await api<ChatView>(`/api/projects/${p}/chats/${c}`, { revalidate: chatSnapshot });
             if (!disposed && selected.current.projectId === p && selected.current.chatId === c) setChat(detail);
           }
@@ -806,7 +878,12 @@ function App() {
         if (!disposed) {
           if (e instanceof ApiError && e.transient) {
             if (++consecutiveFailures >= 3) setReconnecting(true);
-          } else fail(e);
+          } else {
+            if(e instanceof ApiError && [403,404].includes(e.status) && openedSource.current===selected.current.chatId && openedSource.current) {
+              openedSource.current='';setSourceTarget(undefined);setChat(null);
+            }
+            fail(e);
+          }
         }
       }
       finally { if (!disposed) timer = setTimeout(refresh, 1200); }
@@ -822,7 +899,7 @@ function App() {
     loadChats(projectId).then(list => {
       const fallback = currentErpContext.current.active ? undefined : list.find(item => !item.linkedToFastkore);
       if (!disposed && selected.current.projectId === projectId && selected.current.chatId === previousChat &&
-        (previousChat || fallback) && !list.some(c => c.id === previousChat)) {
+        (previousChat || fallback) && (!previousChat || openedSource.current!==previousChat) && !list.some(c => c.id === previousChat)) {
         navigateTo(projectId, fallback?.id ?? '');
       }
     }).catch(e => { if (!disposed && !(e instanceof ApiError && e.transient)) fail(e); });
@@ -1184,7 +1261,7 @@ function App() {
         for (const file of list) {
           const uploaded = await uploadChatAttachment(projectId, file, chatId);
           if (epoch !== authEpoch) return;
-          setFiles(old => ({ ...old, [draftSlot]: [...(old[draftSlot] ?? []), uploaded] }));
+          setFiles(old => ({ ...old, [draftSlot]: [...(old[draftSlot] ?? []), { ...uploaded, previewFile: file }] }));
         }
       });
     } finally { uploadingAttachments.current = false; }
@@ -1267,6 +1344,9 @@ function App() {
     {error && <div className="inline-error" role="alert">{error}</div>}
   </main></div>;
 
+  const latestMessage = chat?.id === chatId ? chat.messages.at(-1) : undefined;
+  const nextQuestion = !chatBusy && latestMessage?.role === 'assistant' && latestMessage.status === 'complete'
+    ? latestMessage.nextQuestion : undefined;
   const hasMessages = !!chat?.messages.length;
   const instructionsPanel = instructionSettings && <PersonalInstructionsPanel key={user.id + settingsSection} request={api} project={selectedProject}
     erp={authSource === 'fastkore'} context={currentErpContext.current.snapshot}
@@ -1399,15 +1479,20 @@ function App() {
   const renderHistory = (conversation: Chat, project: string, markedId?: string) => <>
       {conversation.messages.filter(message => message.status !== 'running' || message.text.trim() || message.attachments.length)
         .map(message => <article key={message.id} className={'conversation-message is-' + message.role}
-          data-review-target={message.id === markedId || undefined} tabIndex={message.id === markedId ? -1 : undefined}>
+          data-source-id={message.id} data-source-target={sourceTarget?.messageId===message.id || undefined}
+          data-review-target={message.id === markedId || undefined} tabIndex={message.id === markedId || sourceTarget?.messageId===message.id ? -1 : undefined}>
         {message.id === markedId && <small className="review-mark">Отмеченный запрос</small>}
         {message.role === 'assistant' ? message.text && <ChatMarkdown text={message.text} origin={location.origin}
+          fastkoreInstallationId={inFastkore && message.status === 'complete' ? erpAuth?.installationId : undefined}
           files={inFastkore && message.status === 'complete' && message.attachments.length ? message.attachments : undefined} /> :
           <div className="question-bubble">
             {conversation.visibility !== 'project' && message.authorId && message.authorId !== user.id && <small title={dateTooltip(message.createdAt, message.authorName ?? conversation.ownerName)}>{shortUserName(message.authorName ?? conversation.ownerName)}</small>}
             {message.specialistName && <small title="Консультант для этого запроса">@{message.specialistName.toLocaleLowerCase('ru')}</small>}
             {message.text}
           </div>}
+        {message.historyAnswer && <p className="conversation-history-answer">{message.historyAnswer}</p>}
+        {message.historyHits && (message.historyHits.length ? <ConversationMatches hits={message.historyHits} open={hit=>void openConversationSource(hit.chatId,hit.messageId)} />
+          : <p>В доступной переписке совпадений не найдено.</p>)}
         {message.status === 'complete' && !!message.visuals?.length && <ChatVisuals visuals={message.visuals} />}
         {message.attachments.length > 0 && <div className="conversation-files">{message.attachments.map(file => {
           if (!canReadChatAttachment(file, message, conversation.ownerId, user)) {
@@ -1556,17 +1641,16 @@ function App() {
     {waitingForParticipant && <p className="composer-status" role="status">{sharedChatWaitMessage}</p>}
     <div className="bridge-editor">
       {attachments.length > 0 && <div className="attachment-chips">{attachments.map(attachment => {
-        const local = attachment.local, preview = local?.preview;
+        const local = attachment.local, file = local?.file ?? attachment.previewFile;
+        const isImage = !!local?.preview || Object.hasOwn(clipboardImageExtensions, file?.type ?? '') || /\.(?:png|jpe?g|webp|gif)$/i.test(attachment.name);
         return <span key={attachment.id}>
-          {local && preview ? <button type="button" className="draft-screenshot-thumb" title="Просмотреть скриншот"
-            aria-label="Просмотреть скриншот" onClick={() => setScreenshotPreview({ file: local.file, preview })}>
-            <img src={preview} alt="" />
-          </button> : <FileText size={14} />}
+          {isImage ? <DraftImageThumb name={attachment.name} file={file} preview={local?.preview} open={setScreenshotPreview}
+            sourceUrl={!file && chatId ? chatApiBase(projectId, chatId) + '/files/' + encodeURIComponent(attachment.id) : undefined} /> : <FileText size={14} />}
           {attachment.name}<button type="button" aria-label={'Убрать ' + attachment.name} disabled={!!local && pending}
             onClick={() => setFiles(old => ({ ...old, [draftSlot]: (old[draftSlot] ?? []).filter(item => item.id !== attachment.id) }))}><X size={13} /></button>
         </span>;
       })}</div>}
-      <ComposerInput key={specialistKey} input={input} draft={draft}
+      <ComposerInput key={specialistKey} input={input} draft={draft} suggestion={nextQuestion}
         placeholder={isAssistant ? (hasMessages ? 'Продолжить разговор с Финистом…' : 'Спросите Финиста о заказах, бухгалтерии, сотрудниках или регламентах…') : (hasMessages ? 'Продолжить разговор…' : 'Напишите сообщение…')}
         editable={draftEditable} pickerEnabled={!isAssistant && draftEditable && !pending && (chatId ? canEdit : !!selectedProject)}
         agents={otherSpecialists} specialistId={specialistId}
@@ -1897,8 +1981,8 @@ function App() {
         const updated = await api<ChatView>(chatApiBase(projectId, chat.id));
         if (selected.current.projectId === projectId && selected.current.chatId === chat.id) setChat(updated);
       }} />}
-    {screenshotPreview && <WorkspaceDialog title={screenshotPreview.file.name} className="draft-screenshot-dialog" close={() => setScreenshotPreview(undefined)}>
-      <img src={screenshotPreview.preview} alt="Скриншот Fastkore" />
+    {screenshotPreview && <WorkspaceDialog title={screenshotPreview.name} className="draft-screenshot-dialog" close={() => setScreenshotPreview(undefined)}>
+      <img src={screenshotPreview.preview} alt={screenshotPreview.name} />
     </WorkspaceDialog>}
     {modelPreview && <WorkspaceDialog title={modelPreview.name} className="chat-model-dialog" close={() => setModelPreview(undefined)}>
       <Suspense fallback={<p className="chat-model-status" role="status">Загружаем просмотр…</p>}>
@@ -1965,14 +2049,15 @@ function App() {
       <input type="search" aria-label="Поиск по проектам и чатам" placeholder="Поиск по проектам и чатам" value={searchQuery} onChange={e => setSearchQuery(e.target.value)} autoFocus />
       {error && <div className="inline-error" role="alert">{error}</div>}
       <div className="search-results">
+        <ConversationMatches hits={historyResults} open={hit=>void openConversationSource(hit.chatId,hit.messageId)} />
         {searchable.map(({ project, matchingChats }) => <div key={project.id}>
           {project.id === unassignedGroupId ? <div className="workspace-row search-project"><Folder size={16} />{project.name}</div> :
             project.id === assistantProjectId ? <button className="workspace-row search-project" onClick={() => { openAssistant(); closePanel(); }}><img src={assistantIconSrc} alt="" className="fastis-avatar-sm" />{project.name}</button> :
             <button className="workspace-row search-project" onClick={() => { navigateWorkspace(project.id); closePanel(); }}><Folder size={16} />{project.name}</button>}
           {matchingChats.map(item => <button key={item.id} className="workspace-row chat-row" title={chatTooltip(item)} onClick={() => { if (item.projectId === assistantProjectId) openAssistant(item.id); else navigateWorkspace(item.projectId, item.id); closePanel(); }}><span>{item.title}</span><time dateTime={item.updatedAt}>{shortDate(item.updatedAt)}</time></button>)}
         </div>)}
-        {searchLoading && <SettingsSpinner inline label="Загрузка…" />}
-        {!searchLoading && !searchable.length && <p className="composer-status">Ничего не найдено</p>}
+        {(searchLoading || historyPending) && <SettingsSpinner inline label="Загрузка…" />}
+        {!searchLoading && !historyPending && !historyResults.length && !searchable.length && <p className="composer-status">Ничего не найдено</p>}
       </div>
     </WorkspaceDialog>}
     {panel === 'project' && canCreateProject && <WorkspaceDialog title="Новый проект" className="workspace-project-form workspace-chat-rename" close={closePanel}>
@@ -2387,3 +2472,5 @@ function LimitsButton({ limits, loading, refresh, unavailableReason, model }: {
 
 function Toggle({ checked, disabled, title, onChange }: { checked: boolean; disabled: boolean; title: string; onChange: (value: boolean) => void }) { return <label className="toggle-row"><span><b>{title}</b></span><input type="checkbox" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} /><span className="toggle" /></label>; }
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>);
+import { ConversationMatches } from './ConversationMatches';
+import type { ConversationHit } from '../shared/conversation-search';

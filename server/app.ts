@@ -23,6 +23,7 @@ import { assistantAvatars, assistantName, assistantProjectId, maxProjectInstruct
 import type { AssistantSettings, DictationModelId, FastkoreConnectionCheck, InterfaceScale } from '../shared/types.js';
 import { fastkoreChatTitle, fastkoreExecutionContext, parseFastkoreContext } from '../shared/fastkore-context.js';
 import { canReadChatAttachment, chatFileEntries } from '../shared/chat-attachments.js';
+import { ConversationSearch } from './conversation-search.js';
 import { chatBinding, fastkoreChatSessionMatches, matchesFastkoreChat, migrateFastkoreChatBindings, parentFastkoreChatBindings } from './fastkore-chat.js';
 import { FastkoreMcp } from './fastkore-mcp.js';
 import { FastkoreCli, type FastkoreCliTiming } from './fastkore-cli.js';
@@ -34,6 +35,7 @@ import { withInternetTools } from './internet-tools.js';
 import { withFastkoreCliDescription } from './codex-tools.js';
 import { formatFastkoreCliResult, withFastkoreCliCommands } from './fastkore-cli-tools.js';
 import { withFastkoreHtml } from './fastkore-html-tools.js';
+import { withFastkoreCardLinks } from './fastkore-card-links.js';
 import { executionConcurrencySchema } from './execution-concurrency.js';
 import type { AgentProfile, Credential, Dataset, FastkoreAuthentication, FastkoreInstallation, FastkoreKeyIssue, FastkoreRolePermissions, FileStorageProvider, ProjectAgentPolicy, ProjectAgentSettings, ProjectChatDefaults, Settings, User, WorkRole } from '../shared/types.js';
 import type { AuditEvent, ProjectRolePolicy, ProjectRoleSettings, RelatedChatSummary, Run, UnassignedChatSummary, UserRecord } from '../shared/types.js';
@@ -253,7 +255,13 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
           { success, objectIds: erpAuditIds({ entitySetId: operation.entitySet, entityId: operation.entity }), elapsedMs: elapsedMs(started), ...timing });
       }
     }) : commands;
-    return { tools, problem: problems() };
+    const navigationTools = cliSupport.cardLinks && run
+      ? withFastkoreCardLinks(tools, async callSignal => {
+        const binding = sso.delegationBinding(current());
+        if (!binding || !(await fastkoreCli.checkTrust(binding, callSignal)).cardLinks) return;
+        return fastkoreCli.navigationServer(callSignal);
+      }, () => { current(); }) : tools;
+    return { tools: navigationTools, problem: problems() };
   };
   migrateFastkoreChatBindings(workspace.store.state);
   if (sso) {
@@ -277,7 +285,10 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
     const { user, credential } = principal(request);
     return access.project(user, projectId, credential);
   };
-  const viewChat = (request: FastifyRequest, chat: ReturnType<Workspace['chat']>) => access.viewChat(chat, principal(request).credential);
+  const conversations = new ConversationSearch(access);
+  workspace.conversationSearch = conversations;
+  workspace.conversationPrincipal = id => access.authenticateCredential(id);
+  const viewChat = (request: FastifyRequest, chat: ReturnType<Workspace['chat']>) => conversations.view(chat, principal(request));
   const chatIdentityMatches = (p: Principal, chat: ReturnType<Workspace['chat']>) => fastkoreChatSessionMatches(chat, p.credential);
   const requestRun = (request: FastifyRequest<{ Params: { runId: string } }>) => {
     const p = principal(request);
@@ -472,6 +483,11 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   });
   await app.register(multipart, { limits: { fileSize: maxUploadBytes, files: 1, fields: 0, parts: 1 } });
   app.get('/api/health', async () => ({ name: 'Codex Chat Bridge', version: '0.6.0', ok: true }));
+  app.post<{Body:{query:string;context?:unknown}}>('/api/conversations/search',{
+    schema:{body:object({query:string(320),context:{type:'object'}},['query'])},
+  },request=>conversations.search(principal(request),request.body.query,parseFastkoreContext(request.body.context) ?? undefined));
+  app.get<{Params:{chatId:string;messageId:string}}>('/api/conversations/:chatId/messages/:messageId',request=>
+    conversations.resolve(principal(request),request.params));
   const authDetails = (p: Principal, token: string): FastkoreAuthentication => ({
     source: 'fastkore', installationId: p.credential.installationId!, externalUserId: p.credential.externalUserId!,
     expiresAt: p.credential.expiresAt!, csrfToken: csrfFor(token), canChangePassword: false, roles: p.credential.externalRoles,
@@ -1393,7 +1409,6 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
       }
     }
     const snapshot = parsed ?? undefined;
-    if (snapshot && snapshot.view !== 'none') delete snapshot.entity_uri;
     const run = await workspace.send(request.params.projectId, request.params.chatId, text, request.body.attachmentIds ?? [], request.body.clientRequestId ? `${user(request).id}:${request.body.clientRequestId}` : undefined, request.body.model, check, { id: user(request).id, name: user(request).name, credentialId: principal(request).credential.id }, snapshot, request.body.recommendedSpecialistId, request.body.requiredSpecialistId);
     return reply.code(202).header('Location', `/api/runs/${run.id}`).send(run);
   });
@@ -1578,7 +1593,6 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
     const parsed = parseFastkoreContext(request.body.fastkoreContext);
     if (rawContext !== undefined && !parsed) throw new BridgeError('Fastkore передал некорректный или неподдерживаемый снимок.');
     const snapshot = parsed ?? undefined;
-    if (snapshot && snapshot.view !== 'none') delete snapshot.entity_uri;
     const run = await workspace.send(assistantProjectId, request.params.chatId, text, request.body.attachmentIds ?? [],
       request.body.clientRequestId ? `${p.user.id}:${request.body.clientRequestId}` : undefined,
       request.body.model, check, { id: p.user.id, name: p.user.name, credentialId: p.credential.id }, snapshot);
