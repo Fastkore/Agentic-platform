@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { stripVTControlCharacters } from 'node:util';
 import { BridgeError, redact } from './store.js';
 import type { CliInfo, CodexLimits, LimitWindow, ModelCatalog, ModelOption, RunToolContext, Usage } from '../shared/types.js';
 import type { CodexTools, CodexToolResult } from './codex-tools.js';
@@ -16,6 +17,30 @@ export type SteerTurn = (text: string) => Promise<SteerResult>;
 export type RegisterSteering = (steer: SteerTurn | undefined) => void;
 export class ExecutionAccountStopped extends Error {
   constructor() { super('Задание остановлено администратором при отключении аккаунта исполнителя.'); }
+}
+const capacityError = () => new BridgeError('Выбранная модель сейчас перегружена. Повторите запрос позже или выберите другую модель.', 503);
+function reportsCapacity(error: { codexErrorInfo?: unknown; message?: string } | undefined) {
+  return error?.codexErrorInfo === 'serverOverloaded' || /selected model is at capacity/i.test(error?.message ?? '');
+}
+
+// Some CLI versions only emit the retry warning on stderr before sleeping for the
+// provider's full retry-after. The API notification can arrive after this backoff.
+function watchCapacityRetry(child: ChildProcess) {
+  let overloaded = false, partial = '';
+  child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+    if (overloaded) return;
+    const lines = (partial + chunk).split('\n');
+    partial = lines.pop()!.slice(-8192);
+    for (const line of lines) {
+      const clean = stripVTControlCharacters(line);
+      if (!/\bWARN\b/.test(clean) || !/\bcodex_core::responses_retry:/.test(clean) ||
+          !/stream disconnected - retrying sampling request.*sampling_error=Selected model is at capacity\b/i.test(clean)) continue;
+      overloaded = true;
+      void killTree(child);
+      break;
+    }
+  });
+  return () => overloaded;
 }
 export interface CodexRequest { textOnly?: boolean; expectedAccountId?: string; executionConcurrency?: number; cliPath: string; workspace: string; prompt: string; imageUrls?: string[]; imageQuestion?: string; developerInstructions?: string; tools?: CodexTools; sessionId?: string; sessionSlot?: string; allowWrite: boolean; workDirectoryId?: string; ephemeral?: boolean; consultation?: boolean; consultationKey?: string; model?: string; reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }
 export interface CodexResult { sessionId?: string; response: string; usage?: Usage }
@@ -116,7 +141,7 @@ export class CodexClient implements CodexRunner {
     if (!existsSync(exe) || (process.platform === 'win32' && path.extname(exe).toLowerCase() !== '.exe')) throw new BridgeError('Укажите существующий исполняемый файл Codex CLI.');
     const env = this.mode === 'worker' ? {
       PATH: process.env.PATH, HOME: process.env.HOME, CODEX_HOME: this.codexHome ?? process.env.CODEX_HOME, LANG: process.env.LANG,
-      HTTPS_PROXY: process.env.HTTPS_PROXY,
+      HTTPS_PROXY: process.env.HTTPS_PROXY, RUST_LOG: 'warn,codex_core::responses_retry=warn',
     } : process.env;
     return spawn(exe, [...this.testPrefix, ...args], { cwd, env, detached: process.platform !== 'win32', windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
   }
@@ -160,7 +185,8 @@ export class CodexClient implements CodexRunner {
     let timedOut = false;
     const closed = new Promise<void>((resolve, reject) => { child.once('error', reject); child.once('close', () => resolve()); });
     void closed.catch(() => {});
-    child.stderr.on('data', () => {});
+    const atCapacity = experimental ? watchCapacityRetry(child) : () => false;
+    if (!experimental) child.stderr.resume();
     child.stdin.on('error', () => {});
     const send = (message: unknown) => child.stdin.write(JSON.stringify(message) + '\n');
     const timer = setTimeout(() => { timedOut = true; void killTree(child); }, timeout);
@@ -170,6 +196,7 @@ export class CodexClient implements CodexRunner {
       send,
       closed,
       timedOut: () => timedOut,
+      atCapacity,
       close: async () => { clearTimeout(timer); child.stdin.end(); await killTree(child); },
     };
   }
@@ -239,6 +266,7 @@ export class CodexClient implements CodexRunner {
       return this.runWithTools(request, request.tools, onEvent, signal, registerSteering);
     }
     const child = this.start(request.cliPath, buildArguments(request, this.mode, this.provider), request.workspace);
+    const atCapacity = watchCapacityRetry(child);
     let stderr = '', response = '', sessionId = request.sessionId, usage: Usage | undefined, completed = false, failed = false, error = '';
     const seen = new Set<string>();
     const closed = new Promise<number | null>((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
@@ -264,6 +292,7 @@ export class CodexClient implements CodexRunner {
           completed = true;
           if (ev.usage) { usage = { inputTokens: Number(ev.usage.input_tokens) || 0, cachedInputTokens: Number(ev.usage.cached_input_tokens) || 0, outputTokens: Number(ev.usage.output_tokens) || 0 }; await onEvent({ kind: 'usage', usage }); }
         } else if (ev.type === 'turn.failed' || ev.type === 'error') {
+          if (reportsCapacity(ev.error ?? ev)) throw capacityError();
           if (ev.type === 'turn.failed') failed = true;
           error = redact(ev.error?.message ?? ev.message ?? 'Ошибка Codex');
         } else if (['turn.started', 'item.started', 'item.updated'].includes(ev.type)) {
@@ -271,6 +300,7 @@ export class CodexClient implements CodexRunner {
         }
       }
       const code = await closed; signal.throwIfAborted();
+      if (atCapacity()) throw capacityError();
       if (code !== 0 || failed || !completed) throw new BridgeError(error || stderr || 'Codex завершился без готового ответа.', 502);
       if (!sessionId && !request.ephemeral) throw new BridgeError('Codex не вернул ID сессии.', 502);
       return { sessionId, response, usage };
@@ -392,13 +422,18 @@ export class CodexClient implements CodexRunner {
             usage = { inputTokens: Number(last.inputTokens) || 0, cachedInputTokens: Number(last.cachedInputTokens) || 0, outputTokens: Number(last.outputTokens) || 0 };
             await onEvent({ kind: 'usage', usage });
           }
+        } else if (message.method === 'error' && message.params?.threadId === sessionId &&
+          (!turnId || message.params.turnId === turnId) && reportsCapacity(message.params.error)) {
+          throw capacityError();
         } else if (message.method === 'turn/completed' && message.params?.threadId === sessionId) {
           registerSteering?.(undefined);
+          if (reportsCapacity(message.params.turn?.error)) throw capacityError();
           if (message.params.turn?.status !== 'completed') throw new BridgeError('Codex не завершил запрос через App Server.', 502);
           return { sessionId, response, usage };
         }
       }
       signal.throwIfAborted();
+      if (server.atCapacity()) throw capacityError();
       throw new BridgeError('Исполнитель Codex завершился без готового ответа.', 502);
     } finally {
       registerSteering?.(undefined);

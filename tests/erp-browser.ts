@@ -35,7 +35,7 @@ export function erpBrowser(publicOrigin = 'https://agents.example.test') {
   };
 
   function request(app: App) {
-    return (method: any, url: string, session = '', payload?: unknown) => app.inject({
+    return (method: string, url: string, session = '', payload?: object | string) => app.inject({
       method, url, headers: { ...headers, ...(session.startsWith('__Host-bridge_session=')
         ? { cookie: session, 'x-csrf-token': csrfFor(session.split('=')[1]) }
         : session ? { authorization: 'Bearer ' + session } : {}) },

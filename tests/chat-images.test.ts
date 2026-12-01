@@ -12,6 +12,8 @@ import { RemoteCodexRunner } from '../server/codex-remote.js';
 import { createCodexWorker } from '../server/codex-worker.js';
 import { Store } from '../server/store.js';
 import { Workspace } from '../server/workspace.js';
+import { imageColorContext } from '../server/chat-images.js';
+import { createCanvas } from '@napi-rs/canvas';
 
 const redJpeg = Buffer.from('/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAEAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD50ooor8MP9Uz/2Q==', 'base64');
 // A JPEG may contain application metadata. Pad the fixture to exercise both worker
@@ -21,6 +23,39 @@ metadata.writeUInt16BE(0xffef, 0);
 metadata.writeUInt16BE(60_002, 2);
 const jpeg = Buffer.concat([redJpeg.subarray(0, 2), ...Array.from({ length: 52 }, () => metadata), redJpeg.subarray(2)]);
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJr8AAAAASUVORK5CYII=';
+
+test('color evidence comes from actual RGBA pixels, keeps attachment order and distinguishes transparency from white', async () => {
+  const c = createCanvas(6, 3), ctx = c.getContext('2d');
+  ctx.fillStyle = '#408020'; ctx.fillRect(0, 0, 2, 3);
+  ctx.fillStyle = '#fff'; ctx.fillRect(4, 0, 2, 3);
+  const fixture = c.toDataURL('image/png');
+  const signal = AbortSignal.timeout(3000);
+  assert.equal(await imageColorContext([fixture], 'Сколько фигур?', signal), '');
+  const evidence = await imageColorContext(['data:image/png;base64,AAAA', fixture], 'Какого цвета края?', signal);
+  const [sample] = JSON.parse(evidence.split('\n')[1]);
+  assert.equal(sample.image, 2);
+  assert.deepEqual(sample.x, [1,3,5]);
+  assert.deepEqual(sample.y, [0,1,2]);
+  assert.deepEqual(sample.rgba, Array(3).fill(['#408020ff', '#00000000', '#ffffffff']));
+});
+
+test('capacity during a turn reaches the socket client without waiting through the provider backoff', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'bridge-vision-capacity-'));
+  const socket = process.platform === 'win32' ? '\\\\.\\pipe\\bridge-capacity-' + randomUUID() : path.join(root, 'worker.sock');
+  const cli = new CodexClient([fileURLToPath(new URL('./fake-cli.mjs', import.meta.url))], 'worker');
+  const worker = createCodexWorker({
+    inspect: (_path, signal) => cli.inspect(process.execPath, signal),
+    run: (request, events, signal, steer) => cli.run({ ...request, cliPath: process.execPath, workspace: root }, events, signal, steer),
+  });
+  try {
+    await worker.listen({ path: socket });
+    const remote = new RemoteCodexRunner(socket);
+    for (const prompt of ['CAPACITY_BACKOFF', 'CAPACITY_NOTIFICATION']) {
+      await assert.rejects(remote.run({ workspace: '', cliPath: '', allowWrite: false, prompt, imageUrls: ['data:image/png;base64,' + png] },
+        async () => {}, AbortSignal.timeout(8000)), { statusCode: 503, message: /перегружена/ });
+    }
+  } finally { await worker.close(); await rm(root, { force: true, recursive: true }); }
+});
 
 test('a read-only chat sends uploaded JPEG, a Fastkore screenshot and a text attachment through the worker to Codex', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'bridge-chat-images-'));

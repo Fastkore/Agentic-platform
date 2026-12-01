@@ -15,7 +15,7 @@ import { sha } from './library-helpers.js';
 
 const password = 'Library-test-password-2026';
 export type Respond = (request: CodexRequest, signal: AbortSignal) => Promise<string | undefined>;
-export async function fixture(respond?: Respond, options: { workerFiles?: boolean; afterDelta?: () => Promise<void> } = {}) {
+export async function fixture(respond?: Respond, options: { workerFiles?: boolean | string; afterDelta?: () => Promise<void>; runner?: CodexRunner } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'bridge-library-')); await mkdir(path.join(root, 'project')); await mkdir(path.join(root, 'project2'));
   const calls: CodexRequest[] = [];
   const holder: { respond?: Respond } = { respond };
@@ -27,9 +27,9 @@ export async function fixture(respond?: Respond, options: { workerFiles?: boolea
     await options.afterDelta?.();
     return { sessionId: '87db344a-98f3-42c8-bba8-c7d9f3dcff11', response, usage: { inputTokens: 2, cachedInputTokens: 0, outputTokens: 1 } };
   } };
-  const workerRoot = options.workerFiles ? path.join(root, 'worker') : undefined;
-  if (workerRoot) await mkdir(workerRoot);
-  const store = new Store(path.join(root, 'data')), workspace = new Workspace(store, runner, new FileStorage(), workerRoot);
+  const workerRoot = typeof options.workerFiles === 'string' ? options.workerFiles : options.workerFiles ? path.join(root, 'worker') : undefined;
+  if (options.workerFiles === true) await mkdir(workerRoot!);
+  const store = new Store(path.join(root, 'data')), workspace = new Workspace(store, options.runner ?? runner, new FileStorage(), workerRoot);
   workspace.useLibraryStorage({ store: new FilesystemLibraryBlobStore(path.join(root, 'objects')) });
   await workspace.settings({ cliPath: process.execPath, includePreviews: false });
   const erp = erpBrowser(process.env.BRIDGE_PUBLIC_ORIGIN);

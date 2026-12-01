@@ -297,7 +297,8 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
       if (error instanceof ExecutionAccountStopped || runSignal.reason instanceof ExecutionAccountStopped) {
         if (!raw.destroyed) raw.write(JSON.stringify({ accountStopped: true } satisfies WorkerMessage) + '\n');
       } else if (!runSignal.aborted) {
-        await write({ error: error instanceof BridgeError && error.statusCode === 503 ? error.message : `${provider} не смог выполнить запрос. Проверьте подключение и лимиты.` }).catch(() => {});
+        await write(error instanceof BridgeError && error.statusCode === 503
+          ? { error: error.message, statusCode: 503 } : { error: `${provider} не смог выполнить запрос. Проверьте подключение и лимиты.` }).catch(() => {});
       }
     } finally {
       if (!consultation && request.body.steeringKey) steeringTurns.delete(request.body.steeringKey);

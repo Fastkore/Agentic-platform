@@ -12,7 +12,7 @@ import type { ExecutionAccounts, ExecutionProvider, GigaChatScope } from '../sha
 export type WorkerRun = Pick<CodexRequest, 'expectedAccountId' | 'prompt' | 'imageUrls' | 'imageQuestion' | 'developerInstructions' | 'sessionId' | 'sessionSlot' | 'ephemeral' | 'consultation' | 'consultationKey' | 'model' | 'reasoningEffort' | 'workDirectoryId' | 'executionConcurrency'> & { toolDefinitions?: CodexToolDefinition[]; steeringKey?: string };
 export type WorkerSteer = { key: string; text: string };
 export type WorkerToolResult = CodexToolResult & { id: string };
-export type WorkerMessage = { accountStopped: true } | { event: CodexEvent } | { result: CodexResult } | { error: string }
+export type WorkerMessage = { accountStopped: true } | { event: CodexEvent } | { result: CodexResult } | { error: string; statusCode?: 503 }
   | { toolCall: { id: string; name: string; args: unknown } };
 
 export class RemoteCodexRunner implements CodexRunner {
@@ -122,7 +122,7 @@ export class RemoteCodexRunner implements CodexRunner {
           reply.resume();
         }
         else if ('result' in message) return message.result;
-        else if ('error' in message) throw new BridgeError(message.error, 502);
+        else if ('error' in message) throw new BridgeError(message.error, message.statusCode === 503 ? 503 : 502);
       }
       throw new BridgeError('Связь с исполнителем Codex прервалась.', 502);
     } finally {

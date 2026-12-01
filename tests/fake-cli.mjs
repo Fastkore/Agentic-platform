@@ -26,6 +26,16 @@ if (args.includes('app-server')) {
     if (request.method === 'turn/start') {
       const threadId = request.params.threadId;
       console.log(JSON.stringify({ id: request.id, result: { turn: { id: 'turn-1' } } }));
+      if (request.params.input[0].text === 'CAPACITY_BACKOFF') {
+        process.stderr.write('WARN session_loop: codex_core::responses_retry: stream disconnected - retrying sampling request (1/5 in 345.978s)... ');
+        setTimeout(() => process.stderr.write('sampling_error=Selected model is at capacity. Please try a different model.\n'), 20);
+        continue;
+      }
+      if (request.params.input[0].text === 'CAPACITY_NOTIFICATION') {
+        console.log(JSON.stringify({ method: 'error', params: { threadId, turnId: 'turn-1', willRetry: true,
+          error: { codexErrorInfo: 'serverOverloaded', message: 'Unavailable' } } }));
+        continue;
+      }
       if (request.params.input[0].text.includes('VERIFY_HTML_IMAGE')) {
         htmlImageThread = threadId;
         console.log(JSON.stringify({ id: 92, method: 'item/tool/call', params: {

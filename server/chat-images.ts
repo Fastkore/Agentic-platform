@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { imageSize } from 'image-size';
 import type { Attachment, Project } from '../shared/types.js';
 import type { ExecutionProvider } from '../shared/execution-accounts.js';
 import { maxUploadBytes, type FileStorage } from './file-storage.js';
@@ -50,6 +51,53 @@ function imageType(contents: Buffer) {
 export function chatImageUrl(contents: Buffer, mimeType: string) {
   if ('image/' + imageType(contents) !== mimeType) throw new BridgeError('Байты изображения не соответствуют указанному формату.', 415);
   return 'data:' + mimeType + ';base64,' + contents.toString('base64');
+}
+
+function asksAboutImageColor(question: string) {
+  return /цвет|оттен(?:ок|к)|окраск|палитр|\b(?:colou?rs?|hues?|palette|rgba?|hex)\b/iu.test(question);
+}
+
+// Point samples give the model verifiable color evidence without changing the image
+// or treating the background at one point as the color of an entire object.
+async function sampleImageColors(bytes: Buffer) {
+  const { type, width, height, orientation } = imageSize(bytes);
+  if (!['png', 'jpg', 'gif', 'webp'].includes(type ?? '') ||
+      !width || !height || width * height > 12_000_000 || (orientation && orientation !== 1)) return;
+  const { createCanvas, loadImage } = await import('@napi-rs/canvas');
+  const image = await loadImage(bytes);
+  if (image.width !== width || image.height !== height) return;
+  const positions = (size: number) => [1, 3, 5].map(n => Math.floor(n * size / 6));
+  const x = positions(width), y = positions(height);
+  const ctx = createCanvas(3, 3).getContext('2d', { colorSpace: 'srgb' });
+  ctx.imageSmoothingEnabled = false;
+  for (const [row, sy] of y.entries()) {
+    for (const [col, sx] of x.entries()) ctx.drawImage(image, sx, sy, 1, 1, col, row, 1, 1);
+  }
+  const pixels = Buffer.from(ctx.getImageData(0, 0, 3, 3).data);
+  const rgba = y.map((_, row) => x.map((_, col) => {
+    const offset = (row * 3 + col) * 4;
+    return '#' + pixels.toString('hex', offset, offset + 4);
+  }));
+  return { width, height, x, y, rgba };
+}
+
+export async function imageColorContext(urls: string[] | undefined, question: string, signal: AbortSignal) {
+  if (!urls?.length || !asksAboutImageColor(question)) return '';
+  const observations = [];
+  for (const [index, url] of urls.entries()) {
+    signal.throwIfAborted();
+    const comma = url.indexOf(',');
+    if (!/^data:image\/(?:png|jpeg|webp|gif);base64$/.test(url.slice(0, comma))) continue;
+    try {
+      const sample = await sampleImageColors(Buffer.from(url.slice(comma + 1), 'base64'));
+      if (sample) observations.push({ image: index + 1, ...sample });
+    } catch { /* Optional pixel measurements; the original visual input remains available. */ }
+    signal.throwIfAborted();
+  }
+  if (!observations.length) return '';
+  return 'Измеренные пиксели первого кадра вложений. Столбцы x слева направо, строки y сверху вниз, начало координат (0,0). ' +
+    'rgba содержит sRGB в формате #RRGGBBAA, AA — непрозрачность. Сверяй цвет нужной области с точками, попадающими в неё.\n' +
+    JSON.stringify(observations);
 }
 
 export async function readChatImages(files: Attachment[], project: Project, storage: FileStorage, signal: AbortSignal) {

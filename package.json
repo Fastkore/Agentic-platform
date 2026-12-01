@@ -10,15 +10,19 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc -p tsconfig.json && tsc -p server/tsconfig.json && vite build",
     "start": "node dist/server/index.js",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "tsx --test tests/*.test.ts",
+    "test:quality": "tsx --test tests/answer-quality.test.ts",
+    "test:quality:live": "tsx --test tests/answer-quality.live.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1167.0",
     "@fastify/multipart": "10.1.8",
     "@fastify/static": "10.1.10",
+    "@napi-rs/canvas": "1.1.0",
     "csv-parse": "7.0.3",
     "fastify": "5.12.8",
     "fflate": "0.8.3",
+    "image-size": "2.3.0",
     "lucide-react": "1.71.0",
     "pdfjs-dist": "6.5.438",
     "react": "19.3.1",

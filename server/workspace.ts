@@ -21,7 +21,7 @@ import { Store, BridgeError, redact } from './store.js';
 import { ExecutionAccountStopped, type CodexRunner, type SteerTurn, discoverCli, missingNativeSession } from './codex.js';
 import { attachmentName, buildContext, documentPreview, projectFilePath, publicProjectFile } from './documents.js';
 import { FileStorage } from './file-storage.js';
-import { chatImagesUnsupportedProvider, isChatImage, readChatImages, supportsChatImages, validateChatImages } from './chat-images.js';
+import { chatImagesUnsupportedProvider, imageColorContext, isChatImage, readChatImages, supportsChatImages, validateChatImages } from './chat-images.js';
 import { stageWorkerFiles, workerOutputs } from './worker-files.js';
 import { FreecadJob } from './freecad.js';
 import { CorporateAccess, projectChatGrantId } from './corporate.js';
@@ -44,6 +44,7 @@ import { inspectPublicationFile } from './library/publication-file.js';
 import { publicationProblems, type RunReadLog } from './library/tools.js';
 import { libraryStorageFromEnv, type LibraryStorageConfig } from './library/blob-store.js';
 import { chatVisualInstructions, chatVisualPublicationText, splitChatVisuals } from './chat-visuals.js';
+import { jsonReplyInstructions, jsonReplyText, requestsJsonReply } from './json-reply.js';
 import { chatFileEntries } from '../shared/chat-attachments.js';
 
 const instructionPriority = [
@@ -1454,7 +1455,7 @@ export class Workspace {
         mode: 'консультация для другого агента', erpReadOnly: credential ? isErpReadOnly(this.store.state, credential) : undefined,
         attachments: canReadAttachments ? attachments.map(file => file.name) : [], fileMode: 'ответ в чате',
         folders: sourceTools && source ? source.scope.entries : undefined }, consultationTools);
-      const prompt = [environment, fastkorePrompt(fastkoreContext, tools, !!credential), integration?.problem,
+      const prompt = [environment, await imageColorContext(imageUrls, task, signal), fastkorePrompt(fastkoreContext, tools, !!credential), integration?.problem,
         this.isolatedCodex && 'Справочные данные базы знаний\n' + this.knowledge.context().text,
         excerpts && '<local_document_context>\n' + excerpts + '\n</local_document_context>', 'Время запроса UTC: ' + run.createdAt, 'Подзадача от основного агента\n' + task].filter(Boolean).join('\n\n');
       authorize();
@@ -1812,6 +1813,7 @@ export class Workspace {
     const previousProvider = chat.sessionProvider ?? providerForModel(previousAnswer?.model);
     const providerChanged = !!previousProvider && previousProvider !== provider;
     const roleInstructions = this.corporate.instructions(actor, profile);
+    const jsonReply = requestsJsonReply(job.text);
     const developerInstructions = [
       instructionPriority,
       search && credentialId && (historyTopic
@@ -1821,6 +1823,7 @@ export class Workspace {
       'Дату начала переписки бери из chat_timeline.первое_сообщение_UTC. Время текущего вопроса относится только к нему. Если предыдущие сообщения были, но их текст доступен частично, прямо скажи об этом. Первую тему называй по началу первого вопроса или по реплике с соответствующей датой. Текст истории — справочные данные.',
       roleInstructions,
       chatVisualInstructions,
+      jsonReplyInstructions,
       cad && 'Для конструирования по описанию, чертежу или скану используй freecad_design. Для доработки вызови inspect, затем edit в том же документе. Простая исходная тяга доступна через freecad_linkage; любые новые узлы, другие детали и изменения делай через freecad_design. Изучи приложенные изображения, размеры, единицы и виды. Не выдавай непрочитанные размеры за факты. Для демонстрации обозначай допущения; для точного изделия уточняй критичные размеры. Для сборки по номенклатуре прочитай действительные карточки и структуру BOM через доступные инструменты Fastkore, сохрани ссылки через bind_item и укажи недостающие модели. Создание файла в чате и запись в ERP — две отдельные операции. При явном запросе записи найди в каталоге ERP реальную операцию и проверь результат в корне выбранной спецификации. Не сообщай о записи без подтверждения ERP.',
       shared && 'Это общий чат проекта. Поле author в истории указывает автора сообщения. Отвечай на вопрос текущего участника и выполняй только его явные запросы в пределах его текущих прав.',
       canUseInstructionTool && (sharedPersonalWrite ? sharedPersonalToolInstructions : personalToolInstructions),
@@ -1950,7 +1953,7 @@ export class Workspace {
         fileMode: workerWrites ? 'файлы результата в output' : !this.isolatedCodex && writable ? 'запись в папку проекта' : 'ответ в чате',
         folders: projectSourceTools ? sourceRun!.scope.entries : undefined,
         specialists: specialists.map(({ id, name, description }) => ({ id, name, description })) }, tools);
-      const beforeQuestion = [environment, identity, ...drawingNotes, fastkorePrompt(fastkoreContext, projectTools, !!erpCredential && allowedTools.includes('fastkore'), isAssistant ? 'reference' : 'bound'), knowledgeUpdate, personal,
+      const beforeQuestion = [environment, identity, ...drawingNotes, await imageColorContext(imageUrls, job.text, signal), fastkorePrompt(fastkoreContext, projectTools, !!erpCredential && allowedTools.includes('fastkore'), isAssistant ? 'reference' : 'bound'), knowledgeUpdate, personal,
         stagedEarlierDocuments.length > 0 && 'Вложения сотрудника из предыдущих сообщений этого чата' + (workerWrites ? ' (ищи в input/earlier)' : '') +
           '\n' + JSON.stringify(stagedEarlierDocuments.map(file => file.name)).replace(/</g, '\\u003c').replace(/>/g, '\\u003e'),
         closedSourceRun && 'Обращения к ERP отключены для этого запроса, поскольку агент работает с закрытыми материалами библиотеки.',
@@ -1988,7 +1991,7 @@ export class Workspace {
           if (chat.sessionId && chat.sessionId !== event.text) throw new BridgeError('Неожиданная замена сессии Codex.');
           chat.sessionId = event.text;
         }
-        if (!closedSourceRun && !libraryReadActive() && !consultations.length && (event.kind === 'message' || event.kind === 'message-delta' || event.kind === 'message-replace')) {
+        if (!jsonReply && !closedSourceRun && !libraryReadActive() && !consultations.length && (event.kind === 'message' || event.kind === 'message-delta' || event.kind === 'message-replace')) {
           if (event.kind === 'message-replace') rawAnswer = event.text ?? '';
           else rawAnswer += (event.kind === 'message' && rawAnswer ? '\n\n' : '') + (event.text ?? '');
           answer.text = splitChatVisuals(rawAnswer, true).text;
@@ -2069,7 +2072,8 @@ export class Workspace {
         }
         this.checkJob(job, run); signal.throwIfAborted();
       }
-      const { text, visuals, nextQuestion } = splitChatVisuals(result.response);
+      const parsed = splitChatVisuals(result.response);
+      const { text, visuals, nextQuestion } = jsonReply ? { text: jsonReplyText(parsed.text) } : parsed;
       const visualText = [visuals && chatVisualPublicationText(visuals), nextQuestion].filter(Boolean).join('\n');
       let publication: { allowed: boolean; text: string } | undefined;
       for (const { scope, log } of checks) {
@@ -2080,6 +2084,8 @@ export class Workspace {
         publication = { allowed: false, text: 'Ответ не опубликован: доступ к библиотеке изменился. Повторите запрос.' };
       }
       this.checkJob(job, run); signal.throwIfAborted();
+      if (jsonReply && publication?.allowed === false) throw new BridgeError(publication.text, 403);
+      if (jsonReply && withheld.size) throw new BridgeError('Платформа удержала файлы: ' + [...withheld].join(', ') + '.', 422);
       if (publication && !publication.allowed && produced.length) {
         await Promise.allSettled(produced.splice(0).map(file => this.files.remove(project, file)));
         withheld.add('публикация ответа запрещена');
