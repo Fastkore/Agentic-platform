@@ -274,6 +274,7 @@ function App() {
   const openedFastkoreSettings = useRef(false);
   const [sidebarOpen, setSidebarOpen] = useState(false), [searchQuery, setSearchQuery] = useState(''), [searchLoading, setSearchLoading] = useState(false);
   const [historyResults,setHistoryResults]=useState<ConversationHit[]>([]);
+  const [historyLookup,setHistoryLookup]=useState<{query:string;userId:string;contextVersion:number}>();
   const [historyPending,setHistoryPending]=useState(false);
   const [sourceTarget,setSourceTarget]=useState<{chatId:string;messageId:string}>();
   const sourceRequest=useRef(0);
@@ -759,6 +760,7 @@ function App() {
   }
   function openSearch() {
     setSearchQuery('');
+    setHistoryLookup(undefined);
     setPanel('search');
     setSearchLoading(true);
     void Promise.all([
@@ -770,16 +772,14 @@ function App() {
   }
   useEffect(()=>{
     setHistoryResults([]);
-    if(panel!=='search' || !searchQuery.trim() || !user) {setHistoryPending(false);return;}
+    if(panel!=='search' || !historyLookup || historyLookup.userId!==user?.id || historyLookup.contextVersion!==contextVersion) {setHistoryPending(false);return;}
     let active=true;
     setHistoryPending(true);
-    const timer=setTimeout(()=>{
-      post<ConversationHit[]>('/api/conversations/search',{query:searchQuery.trim().slice(0,320),context:currentErpContext.current.snapshot})
+    post<ConversationHit[]>('/api/conversations/search',{query:historyLookup.query,context:currentErpContext.current.snapshot})
         .then(rows=>{if(active)setHistoryResults(rows);}).catch(e=>{if(active)fail(e);})
         .finally(()=>{if(active)setHistoryPending(false);});
-    },180);
-    return ()=>{active=false;clearTimeout(timer);};
-  },[panel,searchQuery,user?.id,contextVersion]);
+    return ()=>{active=false;};
+  },[panel,historyLookup,user?.id,contextVersion]);
   async function openConversationSource(chatKey:string,messageKey:string) {
     const serial=++sourceRequest.current;
     try {
@@ -1491,7 +1491,8 @@ function App() {
             {message.text}
           </div>}
         {message.historyAnswer && <p className="conversation-history-answer">{message.historyAnswer}</p>}
-        {message.historyHits && (message.historyHits.length ? <ConversationMatches hits={message.historyHits} open={hit=>void openConversationSource(hit.chatId,hit.messageId)} />
+        {message.historyHits && (message.historyHits.length ? <details className="conversation-sources"><summary>Источники ({message.historyHits.length})</summary>
+          <ConversationMatches hits={message.historyHits} open={hit=>void openConversationSource(hit.chatId,hit.messageId)} /></details>
           : <p>В доступной переписке совпадений не найдено.</p>)}
         {message.status === 'complete' && !!message.visuals?.length && <ChatVisuals visuals={message.visuals} />}
         {message.attachments.length > 0 && <div className="conversation-files">{message.attachments.map(file => {
@@ -2046,10 +2047,14 @@ function App() {
         onClick={() => void newChat(projectId, true)}><SquarePen size={16} />Создать новый чат</button></div>}
     </WorkspaceDialog>}
     {panel === 'search' && <WorkspaceDialog title="Поиск" className="workspace-search" close={closePanel}>
-      <input type="search" aria-label="Поиск по проектам и чатам" placeholder="Поиск по проектам и чатам" value={searchQuery} onChange={e => setSearchQuery(e.target.value)} autoFocus />
+      <form onSubmit={e=>{ e.preventDefault(); if(searchQuery.trim()) setHistoryLookup({query:searchQuery.trim().slice(0,320),userId:user.id,contextVersion}); }}>
+        <input type="search" aria-label="Поиск по проектам и чатам" placeholder="Поиск по проектам и чатам" value={searchQuery}
+          onChange={e=>{ setSearchQuery(e.target.value); setHistoryLookup(undefined); }} autoFocus />
+        <button type="submit" className="secondary" disabled={!searchQuery.trim() || historyPending}>Поиск по переписке</button>
+      </form>
       {error && <div className="inline-error" role="alert">{error}</div>}
       <div className="search-results">
-        <ConversationMatches hits={historyResults} open={hit=>void openConversationSource(hit.chatId,hit.messageId)} />
+        {historyLookup?.userId===user.id && historyLookup.contextVersion===contextVersion && <ConversationMatches hits={historyResults} open={hit=>void openConversationSource(hit.chatId,hit.messageId)} />}
         {searchable.map(({ project, matchingChats }) => <div key={project.id}>
           {project.id === unassignedGroupId ? <div className="workspace-row search-project"><Folder size={16} />{project.name}</div> :
             project.id === assistantProjectId ? <button className="workspace-row search-project" onClick={() => { openAssistant(); closePanel(); }}><img src={assistantIconSrc} alt="" className="fastis-avatar-sm" />{project.name}</button> :

@@ -6,6 +6,7 @@ import { searchTerms } from './conversation-index.js';
 import type { FastkoreContext } from '../shared/fastkore-context.js';
 import { BridgeError } from './store.js';
 import { createHash } from 'node:crypto';
+import { requestedHistoryTopic } from './history-request.js';
 
 type Entry = { projectId: string; chat: Chat };
 const normalized = (s: string) => s.toLowerCase().replaceAll('ё', 'е');
@@ -89,6 +90,7 @@ export class ConversationSearch {
   search(p: Principal, query: string, context?: FastkoreContext, destination?: Entry, excludeRun?: string) {
     const entries = this.accessible(p, destination),
       terms = searchTerms(query);
+    if (destination && !terms.length) return [];
     const indexed = this.index.candidates(query, [...entries.keys()]);
     const objectMessages =
       context?.view === 'card' && context.entity_ids[0] && p.credential.installationId
@@ -99,6 +101,7 @@ export class ConversationSearch {
     const count = (s: string) => terms.reduce((score, t) => score + Number(normalized(s).includes(t)), 0);
     const hits: { score: number; hit: ConversationHit }[] = [];
     for (const entry of entries.values()) {
+      if (destination?.chat.id === entry.chat.id) continue;
       const { chat } = entry,
         b = chat.fastkoreBinding ?? chat.fastkoreHistory?.binding;
       const sameObject =
@@ -135,6 +138,8 @@ export class ConversationSearch {
         if (!m || !published(m) || (excludeRun && m.runId === excludeRun)) continue;
         const subject = topic ? topic.title + ' ' + topic.summary + ' ' + topic.nextStep : '';
         if (idsInQuery.length && !matchesNumber(label + ' ' + m.text + ' ' + subject)) continue;
+        // A shared word such as «УПД» cannot establish a match for a multi-term history request.
+        if (destination && count(label + ' ' + m.text + ' ' + subject) < Math.min(terms.length, 2)) continue;
         const score =
           base + count(subject) * 4 + count(m.text) * 2 + (indexedIds?.has(id) ? 3 : 0) + (recordIds.has(id) ? 18 : 0);
         if (terms.length && !score) continue;
@@ -156,9 +161,12 @@ export class ConversationSearch {
                 (!excludeRun || m.runId !== excludeRun) &&
                 published(m)
             );
-          if (newer.length)
+          const relevant = destination ? newer.filter(m =>
+            recordIds.has(m.id) || terms.length && count(m.text) && matchesNumber(m.text)
+          ).slice(-2) : newer;
+          if (relevant.length)
             best.hit = this.hit(entry, anchor, terms, best.hit.topic, [
-              ...new Set([...best.hit.contextIds, ...newer.map((m) => m.id)])
+              ...new Set([...best.hit.contextIds, ...relevant.map((m) => m.id)])
             ]);
         }
         hits.push(best);
@@ -186,11 +194,14 @@ export class ConversationSearch {
     if (!refs.size) return view;
     const dest = this.accessible(p).get(chat.id);
     const entries = dest && this.accessible(p, dest);
+    const requestedRuns = new Set(chat.messages.filter(m =>
+      m.role === 'user' && m.runId && requestedHistoryTopic(m.text)
+    ).map(m => m.runId));
     return {
       ...view,
       messages: view.messages.map((m) => {
         const list = refs.get(m.id);
-        if (!list || m.status !== 'complete') return m;
+        if (!list || m.status !== 'complete' || !m.runId || !requestedRuns.has(m.runId)) return m;
         const historyHits: ConversationHit[] = [];
         for (const ref of list.refs) {
           const e = entries?.get(ref.chatId),

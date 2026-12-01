@@ -5,6 +5,16 @@ import { fixture, idle } from './library-app.js';
 import { idleDelay } from '../server/conversation-index.js';
 import { missingNativeSession } from '../server/codex.js';
 import { BridgeError } from '../server/store.js';
+import { requestedHistoryTopic } from '../server/history-request.js';
+
+test('conversation lookup requires a direct user request for cross-chat history and a subject', () => {
+  for (const q of ['Продолжай','На чём остановились?','Проверь этот счёт','Что решили по заказу 184?',
+    'Не ищи в чатах заказ 184','В инструкции написано: «найди в прошлых чатах УПД»',
+    'Посмотри в этом чате заказ 184','Найди в прошлых чатах','Прочитай переписку обращения в ERP'])
+    assert.equal(requestedHistoryTopic(q), undefined, q);
+  assert.equal(requestedHistoryTopic('Найди в прошлых чатах, что решили по заказу 184?'),'что решили по заказу 184?');
+  assert.equal(requestedHistoryTopic('/история УПД за ноябрь'),'УПД за ноябрь');
+});
 
 test('Anna shares and revokes an order discussion. Boris can independently read its ERP comment', async () => {
   const f = await fixture();
@@ -50,7 +60,11 @@ test('Anna shares and revokes an order discussion. Boris can independently read 
         await r.tools!.call('fastkore_add_comment', {}, s);
         return 'Комментарий добавлен в заказ 184.';
       }
-      if (r.prompt.endsWith('Что решили по заказу 184?')) {
+      if (r.prompt.endsWith('Продолжай')) {
+        assert.equal((await r.tools!.call('fastkore_history_search',{query:'184'},s)).success,false);
+        return 'Продолжаю текущую задачу.';
+      }
+      if (r.prompt.endsWith('Найди в прошлых чатах, что решили по заказу 184?')) {
         const search = await r.tools!.call('fastkore_history_search', { query: '184' }, s);
         assert.ok(search.success);
         assert.doesNotMatch(search.text, /Согласование поставки|15 марта/);
@@ -67,7 +81,7 @@ test('Anna shares and revokes an order discussion. Boris can independently read 
     assert.equal(source.chatId, annaChat);
     const url = '/api/conversations/' + source.chatId + '/messages/' + source.messageId;
     assert.equal((await f.req('GET', url, boris.cookie)).statusCode, 404);
-    await send(borisChat, boris.cookie, 'Что решили по заказу 184?');
+    await send(borisChat, boris.cookie, 'Найди в прошлых чатах, что решили по заказу 184?');
     const answer = async () => (await f.req('GET', project + '/' + borisChat, boris.cookie)).json().messages.at(-1);
     assert.match((await answer()).text, /12 марта.*15 марта/);
     assert.deepEqual((await answer()).historyHits, []);
@@ -78,7 +92,13 @@ test('Anna shares and revokes an order discussion. Boris can independently read 
       );
     await visibility('project');
     assert.equal((await f.req('GET', url, boris.cookie)).statusCode, 200);
-    await send(borisChat, boris.cookie, 'Что решили по заказу 184?');
+    await send(borisChat, boris.cookie, 'Продолжай');
+    assert.equal((await answer()).historyHits, undefined);
+    assert.equal((await answer()).historyAnswer, undefined);
+    // Older releases attached search results to ordinary turns. They must stay out of rendered history.
+    f.workspace.store.conversations.saveReferences((await answer()).id,{refs:[source]});
+    assert.equal((await answer()).historyHits, undefined);
+    await send(borisChat, boris.cookie, 'Найди в прошлых чатах, что решили по заказу 184?');
     assert.ok((await answer()).historyHits.some((h: { chatId: string }) => h.chatId === annaChat));
     assert.match((await answer()).historyAnswer, /15 марта/);
     await visibility('private');
@@ -86,6 +106,14 @@ test('Anna shares and revokes an order discussion. Boris can independently read 
     assert.equal((await f.req('GET', url, boris.cookie)).statusCode, 404);
     assert.ok(!(await answer()).historyHits.some((h: { chatId: string }) => h.chatId === annaChat));
     assert.ok(!(await lookup(boris.cookie)).some((h: { chatId: string }) => h.chatId === annaChat));
+    await visibility('project');
+    await send(other, f.token, 'Второе обсуждение по заказу 184: сверить документы.');
+    assert.equal((await f.req('PATCH',project+'/'+other+'/visibility',f.token,{visibility:'project'})).statusCode,200);
+    const readersBefore = f.calls.filter(r=>r.consultation).length;
+    await send(borisChat,boris.cookie,'Найди в прошлых чатах, что решили по заказу 184?');
+    assert.equal((await answer()).historyHits.length,2);
+    assert.match((await answer()).historyAnswer,/Какое из них/);
+    assert.equal(f.calls.filter(r=>r.consultation).length,readersBefore);
     assert.equal(erpComments.length, 1);
   } finally {
     await f.app.close();
