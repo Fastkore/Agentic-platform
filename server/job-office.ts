@@ -18,20 +18,23 @@ function officeSandbox(job: string, python: boolean) {
     ...(python ? ['--setenv', 'HOME', job, '--setenv', 'TMPDIR', job, '--setenv', 'MPLBACKEND', 'Agg', '--setenv', 'PYTHONNOUSERSITE', '1'] : []), '--'];
 }
 
-export const jobOfficeTool: CodexToolDefinition = {
-  type: 'function', name: 'workspace_office',
-  description: 'Запускает Python или fk-office без сети в песочнице задания. Python поддерживает python-docx, openpyxl, matplotlib и библиотеки PDF. Скрипты сохраняй через workspace_files. Пути относительны рабочей папке. Готовые документы сохрани в output.',
-  inputSchema: { type: 'object', additionalProperties: false, required: ['program', 'args'], properties: {
-    program: { enum: Object.keys(programs) },
-    args: { type: 'array', maxItems: 32, items: { type: 'string', maxLength: 4096 } },
-  } },
-};
+export function jobOfficeTool(allowCodeExecution = true): CodexToolDefinition {
+  return {
+    type: 'function', name: 'workspace_office',
+    description: !allowCodeExecution ? 'Штатная конвертация документов через fk-office: convert, recalc, to-pdf и pages.' : 'Запускает Python или fk-office без сети в песочнице задания. Python поддерживает python-docx, openpyxl, matplotlib и библиотеки PDF. Скрипты сохраняй через workspace_files. Пути относительны рабочей папке. Готовые документы сохрани в output.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['program', 'args'], properties: {
+      program: { enum: allowCodeExecution ? Object.keys(programs) : ['fk-office'] },
+      args: { type: 'array', maxItems: 32, items: { type: 'string', maxLength: 4096 } },
+    } },
+  };
+}
 
 export async function runJobOffice(request: CodexRequest, input: unknown, signal: AbortSignal, directSandbox = false): Promise<CodexToolResult> {
   if (!request.workDirectoryId || !request.allowWrite || !input || typeof input !== 'object') {
     return { success: false, text: 'Инструменты документов доступны в задании с разрешённой записью.' };
   }
   const { program, args } = input as Record<string, unknown>;
+  if (request.allowCodeExecution === false && program !== 'fk-office') return { success: false, text: 'Исполнение кода выключено администратором.' };
   if ((program !== 'python' && program !== 'fk-office') || !Array.isArray(args) || args.length > 32 ||
     args.some(arg => typeof arg !== 'string' || arg.length > 4096 || arg.includes('\0'))) {
     return { success: false, text: 'Укажите python или fk-office и массив аргументов команды.' };

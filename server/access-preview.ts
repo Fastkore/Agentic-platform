@@ -90,6 +90,10 @@ export function previewUserAccess(workspace: Workspace, userId: string, query: P
   const write = isolated && selected ? erpFileWriteAllowed(state, roleContext) : state.settings.allowWrite && capabilities.allowWrite;
   tool(isolated ? 'Создание файлов ответа' : 'Запись в папку проекта', files ?? closedReason ?? (!write ? (isolated && selected ? 'Запись файлов отключена разрешениями роли.' : !state.settings.allowWrite ? 'Запись файлов выключена на сервере.' : 'Профилю запрещена запись файлов.') :
     isolated && !workspace.workerFilesAvailable ? 'Каталог файлов исполнителя не подключён.' : undefined), undefined, files ? fileSettings : !write && isolated && selected ? 'roles' : !write && state.settings.allowWrite && profile ? 'profiles' : 'server');
+  const codeOff = state.settings.allowCodeExecution === false;
+  tool('Исполнение кода', codeOff ? 'Выключено в настройках сервера.' : isolated ?
+    files ?? closedReason ?? (!write || !workspace.workerFilesAvailable ? 'Для скриптов требуется рабочая папка задания с записью.' : undefined) : undefined,
+    'Оболочка и скрипты агента. Доступ к Fastkore проверяется отдельно.', 'server');
   const roles = erpCredentialPermissions(state, roleContext);
   const erp = live && !blocked ? connections.erp(live) : undefined;
   const installation = selected?.installation;

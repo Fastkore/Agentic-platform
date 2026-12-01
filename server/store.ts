@@ -97,8 +97,10 @@ export class Store {
       this.state.settings.model ??= '';
       this.state.settings.reasoningEffort ??= 'high';
       this.state.settings.agentInstructions ??= DEFAULT_AGENT_INSTRUCTIONS;
-      // Update only the unedited default that prescribed a universal scope=erp parameter.
-      if (createHash('sha256').update(this.state.settings.agentInstructions).digest('hex') === 'dc115a1083c129e67fae674739f05bffbb343be3b158b6d538366cf3e6993b86') {
+      // Upgrade shipped defaults while preserving instructions edited by the administrator.
+      const savedRulesHash = createHash('sha256').update(this.state.settings.agentInstructions).digest('hex');
+      if (savedRulesHash === 'dc115a1083c129e67fae674739f05bffbb343be3b158b6d538366cf3e6993b86' ||
+          savedRulesHash === 'e123671cb8ce4a4ccdb86df5c3aec1638623c7c09d60275a625af2bdfd5529de') {
         this.state.settings.agentInstructions = DEFAULT_AGENT_INSTRUCTIONS;
       }
       this.state.jobs ??= [];

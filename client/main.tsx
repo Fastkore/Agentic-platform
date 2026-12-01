@@ -2222,6 +2222,12 @@ function App() {
               {subscription && <p role="status">{subscription.error ?? subscription.response ?? subscription.progress}</p>}
             </section>}
           </>} files={<>
+            {status && <section className="setting-section">
+              <h3>Исполнение кода</h3>
+              <Toggle checked={status.settings.allowCodeExecution !== false} disabled={busy || pending} title="Разрешить агентам запускать код"
+                onChange={allowCodeExecution => void saveSettings({ allowCodeExecution })} />
+              <p className="help">Управляет командной оболочкой и скриптами, в том числе Python и FreeCAD. Права на файлы и операции Fastkore задаются отдельно.</p>
+            </section>}
             {!status?.isolatedCodex && <section className="setting-section"><h3>Работа с файлами</h3>
               <Toggle checked={status?.settings.allowWrite ?? false} disabled={busy || pending} title="Разрешить запись в проект" onChange={allowWrite => void saveSettings({ allowWrite })} />
               <Toggle checked={status?.settings.includePreviews ?? true} disabled={busy || pending} title="Добавлять выдержки из документов" onChange={includePreviews => void saveSettings({ includePreviews })} />

@@ -10,14 +10,16 @@ import { describeToolContext } from './tool-context.js';
 import { personalInstructionsTool } from '../shared/personal-instructions.js';
 import { chatImagesUnsupportedProvider } from './chat-images.js';
 
-export interface CodexEvent { kind: 'session' | 'message' | 'message-delta' | 'message-replace' | 'tool' | 'tool-end' | 'progress' | 'usage' | 'steer-ready' | 'steer-closed'; text?: string; toolCallId?: string; toolContext?: RunToolContext; usage?: Usage }
+import { nativeActivity, toolActivity, type CodeActivity } from './code-activity.js';
+
+export interface CodexEvent { codeActivity?: CodeActivity; kind: 'code' | 'session' | 'message' | 'message-delta' | 'message-replace' | 'tool' | 'tool-end' | 'progress' | 'usage' | 'steer-ready' | 'steer-closed'; text?: string; toolCallId?: string; toolContext?: RunToolContext; usage?: Usage }
 export type SteerResult = 'accepted' | 'rejected' | 'unknown';
 export type SteerTurn = (text: string) => Promise<SteerResult>;
 export type RegisterSteering = (steer: SteerTurn | undefined) => void;
 export class ExecutionAccountStopped extends Error {
   constructor() { super('Задание остановлено администратором при отключении аккаунта исполнителя.'); }
 }
-export interface CodexRequest { textOnly?: boolean; expectedAccountId?: string; executionConcurrency?: number; cliPath: string; workspace: string; prompt: string; imageUrls?: string[]; imageQuestion?: string; developerInstructions?: string; tools?: CodexTools; sessionId?: string; sessionSlot?: string; allowWrite: boolean; workDirectoryId?: string; ephemeral?: boolean; consultation?: boolean; consultationKey?: string; model?: string; reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }
+export interface CodexRequest { allowCodeExecution?: boolean; textOnly?: boolean; expectedAccountId?: string; executionConcurrency?: number; cliPath: string; workspace: string; prompt: string; imageUrls?: string[]; imageQuestion?: string; developerInstructions?: string; tools?: CodexTools; sessionId?: string; sessionSlot?: string; allowWrite: boolean; workDirectoryId?: string; ephemeral?: boolean; consultation?: boolean; consultationKey?: string; model?: string; reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }
 export interface CodexResult { sessionId?: string; response: string; usage?: Usage }
 export interface CodexRunner { readonly isolated?: boolean; inspect(cliPath: string, signal?: AbortSignal, model?: string): Promise<CliInfo>; listModels?(cliPath: string): Promise<ModelCatalog>; readLimits?(cliPath: string, model?: string): Promise<CodexLimits | null>; run(request: CodexRequest, onEvent: (event: CodexEvent) => Promise<void>, signal: AbortSignal, registerSteering?: RegisterSteering): Promise<CodexResult> }
 type RateWindow = { usedPercent?: number; windowDurationMins?: number | null; resetsAt?: number | null };
@@ -42,8 +44,12 @@ export function workerJobConfig(workspace: string) {
     `permissions.bridge-job.filesystem={":root"="deny", ${JSON.stringify(workspace)}="write", "/opt/bridge-office"="read", "/etc/fonts"="read", "/etc/libreoffice"="read", "/var/cache/fontconfig"="read"}`];
 }
 
-function workerWriteConfig(workspace: string) {
-  return [...workerJobConfig(workspace), '-c', 'features.shell_tool=true', '-c',
+// Disable native execution both when launching the CLI and when starting or resuming an App Server thread.
+const disabledCodeFeatures = { shell_tool: false, unified_exec: false, code_mode: false, code_mode_only: false, code_mode_host: false, hooks: false };
+const disabledCodeConfig = Object.keys(disabledCodeFeatures).flatMap(name => ['-c', 'features.' + name + '=false']);
+
+function workerWriteConfig(workspace: string, allowCodeExecution = true) {
+  return [...workerJobConfig(workspace), '-c', 'features.shell_tool=' + allowCodeExecution, '-c',
     `shell_environment_policy.set={TMPDIR=${JSON.stringify(workspace)}, XDG_CACHE_HOME=${JSON.stringify(path.join(workspace, '.cache'))}, MPLBACKEND="Agg"}`];
 }
 
@@ -51,12 +57,13 @@ export function buildArguments(r: CodexRequest, mode: 'local' | 'worker' = 'loca
   // Non-OpenAI providers read their credentials from the platform-written config.toml in
   // CODEX_HOME, so user config skipping stays limited to the default OpenAI provider.
   const sandbox = mode === 'worker'
-    ? [...(provider === 'openai' ? ['--ignore-user-config'] : []), '--ignore-rules', ...(r.allowWrite ? workerWriteConfig(r.workspace) : [])]
+    ? [...(provider === 'openai' ? ['--ignore-user-config'] : []), '--ignore-rules', ...(r.allowWrite ? workerWriteConfig(r.workspace, r.allowCodeExecution) : [])]
     : ['--sandbox', r.allowWrite ? 'workspace-write' : 'read-only'];
   const args = ['-a', 'never', '-c', `model_provider="${provider}"`, 'exec', ...sandbox, '--cd', path.resolve(r.workspace), '--skip-git-repo-check', '--json', '--color', 'never'];
-  if (mode === 'local' && r.textOnly) args.push('--ignore-user-config', '--ignore-rules',
+  if (mode === 'local' && (r.textOnly || r.allowCodeExecution === false)) args.push('--ignore-user-config', '--ignore-rules',
     '-c', 'features.shell_tool=false', '-c', 'features.apps=false', '-c', 'features.plugins=false',
     '-c', 'features.multi_agent=false', '-c', 'web_search="disabled"');
+  if (r.allowCodeExecution === false) args.push(...disabledCodeConfig);
   if (r.developerInstructions) {
     const instructions = r.developerInstructions.replace(/[\ud800-\udfff]/gu, '\ufffd');
     const setting = 'developer_instructions=' + JSON.stringify(instructions).replace(/\x7f/g, '\\u007f');
@@ -260,6 +267,9 @@ export class CodexClient implements CodexRunner {
           if (ev.item.id && seen.has(ev.item.id)) continue;
           if (ev.item.id) seen.add(ev.item.id);
           response += (response ? '\n\n' : '') + ev.item.text; await onEvent({ kind: 'message', text: ev.item.text });
+        } else if (ev.type === 'item.completed') {
+          const codeActivity = nativeActivity(ev.item);
+          if (codeActivity) await onEvent({kind:'code', codeActivity});
         } else if (ev.type === 'turn.completed') {
           completed = true;
           if (ev.usage) { usage = { inputTokens: Number(ev.usage.input_tokens) || 0, cachedInputTokens: Number(ev.usage.cached_input_tokens) || 0, outputTokens: Number(ev.usage.output_tokens) || 0 }; await onEvent({ kind: 'usage', usage }); }
@@ -279,7 +289,9 @@ export class CodexClient implements CodexRunner {
 
   private async runWithTools(request: CodexRequest, tools: CodexTools | undefined, onEvent: (event: CodexEvent) => Promise<void>, signal: AbortSignal, registerSteering?: RegisterSteering) {
     const writableWorker = this.mode === 'worker' && request.allowWrite;
-    const server = this.appServer(request.cliPath, true, 15 * 60_000, writableWorker ? workerWriteConfig(request.workspace) : []);
+    const config = writableWorker ? workerWriteConfig(request.workspace, request.allowCodeExecution) : [];
+    if (request.allowCodeExecution === false) config.push(...disabledCodeConfig);
+    const server = this.appServer(request.cliPath, true, 15 * 60_000, config);
     const abort = () => { void server.close(); };
     signal.addEventListener('abort', abort, { once: true });
     let sessionId = request.sessionId, turnId: string | undefined, response = '', usage: Usage | undefined;
@@ -333,7 +345,7 @@ export class CodexClient implements CodexRunner {
             await onEvent({ kind: 'progress', text: tool === 'consult_specialist' ? 'Codex обращается к агенту…' : tool === 'knowledge' ? 'Codex читает базу знаний…' : tool.startsWith('library_') ? 'Codex ищет в библиотеке проекта…' :
               tool.startsWith('freecad_') ? 'FreeCAD строит сборку…' : tool === 'workspace_office' ? 'Исполнитель работает с документами…' : tool === personalInstructionsTool ? 'Codex работает с личными инструкциями…' : 'Codex обращается к Fastkore…' });
             try { if (tools) result = await tools.call(tool, args, signal); } catch { /* Never forward an upstream exception to the model. */ }
-            await onEvent({ kind: 'tool-end', toolCallId: callId });
+            await onEvent({ kind: 'tool-end', toolCallId: callId, codeActivity: toolActivity(tool,args,result.success,request.allowCodeExecution) });
           }
           signal.throwIfAborted();
           if (result.imageUrl) echoedInputLimit += result.imageUrl.length;
@@ -354,7 +366,7 @@ export class CodexClient implements CodexRunner {
           const local = this.mode === 'local';
           const params = { cwd: request.workspace, model: request.model, developerInstructions: request.developerInstructions, approvalPolicy: 'never',
             sandbox: local ? (request.allowWrite ? 'workspace-write' : 'read-only') : undefined,
-            config: { features: { shell_tool: writableWorker || (local && !request.consultation), shell_snapshot: false, apps: false, plugins: false, multi_agent: false, goals: false }, mcp_servers: {}, web_search: 'disabled' } };
+            config: { features: { shell_tool: writableWorker || (local && !request.consultation), shell_snapshot: false, apps: false, plugins: false, multi_agent: false, goals: false, ...(request.allowCodeExecution === false ? disabledCodeFeatures : {}) }, mcp_servers: {}, web_search: 'disabled' } };
           server.send(request.sessionId
             ? { id: 2, method: 'thread/resume', params: { ...params, threadId: request.sessionId, excludeTurns: true } }
             : { id: 2, method: 'thread/start', params: { ...params, ephemeral: request.ephemeral, dynamicTools: tools?.definitions } });
@@ -379,6 +391,8 @@ export class CodexClient implements CodexRunner {
           await onEvent({ kind: 'message-delta', text: separator + delta });
         } else if (message.method === 'item/completed' && message.params?.threadId === sessionId) {
           const item = message.params.item;
+          const codeActivity = nativeActivity(item);
+          if (codeActivity) await onEvent({kind:'code', codeActivity});
           if (item?.type === 'agentMessage' && typeof item.text === 'string' && !seenMessages.has(item.id)) {
             seenMessages.add(item.id);
             const streamed = publicMessages.get(item.id)?.streamed ?? false;
