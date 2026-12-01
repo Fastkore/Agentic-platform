@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEventHandler, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { AtSign, Bot, Check, X } from 'lucide-react';
+import { AtSign, Bot, Check, CornerDownLeft, X } from 'lucide-react';
 import type { AgentSummary } from '../shared/types';
 import { interfaceScale, visibleBottom } from './interface-scale';
 
@@ -23,13 +23,13 @@ function mentionAt(text: string, caret: number): Mention | null {
 }
 
 export function ComposerInput({ input, draft, placeholder, suggestion, editable, pickerEnabled, agents, specialistId,
-  onDraft, onSpecialist, onSend, onPaste, controls, multilineEnter, dictating }: {
+  onDraft, onSpecialist, onSend, onPaste, controls, phone, dictating }: {
   input: RefObject<HTMLTextAreaElement | null>;
   draft: string;
   placeholder: string;
   suggestion?: string;
   editable: boolean;
-  multilineEnter?: boolean;
+  phone: boolean;
   dictating?: boolean;
   pickerEnabled: boolean;
   agents: AgentSummary[];
@@ -145,13 +145,18 @@ export function ComposerInput({ input, draft, placeholder, suggestion, editable,
     setMention(mentionAt(text, nextCaret.current));
   }
 
+  function acceptSuggestion(text: string) {
+    nextCaret.current = text.length;
+    onDraft(text);
+    input.current?.focus();
+  }
+
   function handleKeys(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (dictating || event.nativeEvent.isComposing) return;
     if (hint && event.key === 'Escape') { setDismissed(hint); return; }
-    if (hint && event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (!phone && hint && event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
-      nextCaret.current = hint.length;
-      onDraft(hint);
+      acceptSuggestion(hint);
       return;
     }
     if (expanded) {
@@ -174,7 +179,7 @@ export function ComposerInput({ input, draft, placeholder, suggestion, editable,
       }
       if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Tab'].includes(event.key)) setMention(null);
     }
-    if (event.key === 'Enter' && !event.shiftKey && (!multilineEnter || event.ctrlKey || event.metaKey)) {
+    if (event.key === 'Enter' && !event.shiftKey && (!phone || event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       if (!event.repeat) onSend();
     }
@@ -189,7 +194,9 @@ export function ComposerInput({ input, draft, placeholder, suggestion, editable,
       <button type="button" className="workspace-icon" aria-label="Убрать агента" title="Убрать агента"
         disabled={!editable} onClick={() => { onSpecialist(); input.current?.focus(); }}><X size={14} /></button>
     </div>}
-    <textarea ref={input} rows={2} value={draft} enterKeyHint={multilineEnter ? 'enter' : undefined} placeholder={hint ? hint + '  ⇥ Tab' : placeholder} aria-description={hint ? 'Нажмите Tab, чтобы принять подсказку, или Escape, чтобы скрыть.' : undefined} readOnly={dictating} disabled={!editable} aria-label="Сообщение Codex"
+    {phone && hint && <button type="button" className="phone-suggestion" aria-label={'Вставить вопрос: ' + hint}
+      onClick={() => acceptSuggestion(hint)}><CornerDownLeft size={16} aria-hidden="true" /><span>{hint}</span></button>}
+    <textarea ref={input} rows={2} value={draft} enterKeyHint={phone ? 'enter' : undefined} placeholder={!phone && hint ? hint + '  ⇥ Tab' : placeholder} aria-description={!phone && hint ? 'Нажмите Tab, чтобы принять подсказку, или Escape, чтобы скрыть.' : undefined} readOnly={dictating} disabled={!editable} aria-label="Сообщение Codex"
       aria-autocomplete="list" aria-controls={expanded ? listId : undefined}
       aria-activedescendant={activeIndex >= 0 ? listId + '-' + activeIndex : undefined}
       onChange={event => {

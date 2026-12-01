@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
 import { hasAdjustableEffort } from '../shared/execution-accounts';
 import { modelEffort } from '../shared/model-selection';
@@ -10,9 +10,10 @@ export const reasoningOptions: { value: ReasoningEffort; label: string }[] = [
   { value: 'high', label: 'Высокое' }, { value: 'xhigh', label: 'Максимальное' },
 ];
 
-export function ChatModelControls({ effort, levels, model, models, disabled, onEffort, onModel }: {
+export function ChatModelControls({ effort, levels, model, models, disabled, onEffort, onModel, limits }: {
   effort: ReasoningEffort; levels: typeof reasoningOptions; model: string; models: SelectOption[]; disabled: boolean;
   onEffort: (effort: ReasoningEffort) => void; onModel: (model: string) => void;
+  limits?: { content: ReactNode; refresh: () => void };
 }) {
   const [requestedStep, setStep] = useState<'effort' | 'model' | null>(null);
   const [preview, setPreview] = useState<number>();
@@ -22,15 +23,16 @@ export function ChatModelControls({ effort, levels, model, models, disabled, onE
   const modelMenu = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
   const id = useId();
-  const adjustsEffort = hasAdjustableEffort(model) || (!!modelEffort(model) && levels.length > 1);
+  const adjustsEffort = levels.length > 0 && (hasAdjustableEffort(model) || (!!modelEffort(model) && levels.length > 1));
   const step = requestedStep === 'effort' && !adjustsEffort ? 'model' : requestedStep;
   const actual = Math.max(0, levels.findIndex(item => item.value === effort));
   const index = preview ?? actual;
   const level = levels[index] ?? levels[actual];
   const modelName = models.find(item => item.value === model)?.label ?? (model || 'Выбрать модель');
-  const effortLabel = levels[actual].label;
+  const effortLabel = levels[actual]?.label;
   const selectionLabel = model && adjustsEffort ? modelName + ' · Глубина рассуждения: ' + effortLabel : modelName;
   const open = !!step;
+  const inlineLimits = !!limits;
 
   useEffect(() => {
     if (!open) return;
@@ -42,8 +44,8 @@ export function ChatModelControls({ effort, levels, model, models, disabled, onE
   }, [open]);
   useEffect(() => {
     if (step === 'model') (modelMenu.current?.querySelector<HTMLButtonElement>('[data-selected="true"]')
-      ?? modelMenu.current?.querySelector('button'))?.focus();
-  }, [step]);
+      ?? modelMenu.current?.querySelector('button'))?.focus({ preventScroll: inlineLimits });
+  }, [step, inlineLimits]);
 
   function chooseLevel(next: number) {
     const value = levels[next]?.value;
@@ -61,8 +63,11 @@ export function ChatModelControls({ effort, levels, model, models, disabled, onE
   }}>
     <button ref={trigger} type="button" className="workspace-select chat-model-trigger" aria-expanded={open}
       aria-controls={open ? id : undefined} aria-label={selectionLabel}
-      title={model ? selectionLabel + ' (' + model + ')' : modelName} disabled={disabled}
-      onClick={() => setStep(step ? null : adjustsEffort ? 'effort' : 'model')}>
+      title={model ? selectionLabel + ' (' + model + ')' : modelName} disabled={disabled && !limits}
+      onClick={() => {
+        if (!open) limits?.refresh();
+        setStep(step ? null : adjustsEffort ? 'effort' : 'model');
+      }}>
       <span className="chat-model-selection"><span className="chat-model-name">{modelName}</span>
         {model && adjustsEffort && <span className="chat-model-effort">{effortLabel}</span>}</span>
       <ChevronDown size={13} aria-hidden="true" />
@@ -83,8 +88,10 @@ export function ChatModelControls({ effort, levels, model, models, disabled, onE
           onPointerCancel={() => { dragging.current = false; setPreview(undefined); }}
           onChange={event => { const next = Number(event.currentTarget.value); if (dragging.current) setPreview(next); else chooseLevel(next); }} />
       </div>
+      {limits?.content}
     </div>}
     {step === 'model' && <div ref={modelMenu} id={id} className="chat-model-popover model-list-popover" role="group" aria-label="Выбрать модель">
+      {limits?.content}
       <p>Выбрать модель</p>
       {models.map(item => <button type="button" key={item.value} data-selected={item.value === model} aria-pressed={item.value === model}
         title={item.detailTitle} disabled={item.disabled || disabled} onClick={() => {

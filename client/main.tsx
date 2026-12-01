@@ -1703,7 +1703,7 @@ function App() {
           }
           void attachFiles(list.map((file, index) => new File([file], `Скриншот-${requestId()}-${index + 1}.${clipboardImageExtensions[file.type]}`, { type: file.type })));
         }}
-        multilineEnter={phone} onSend={() => void send()} controls={pickerButton => <div className="bridge-editor-controls">
+        phone={phone} onSend={() => void send()} controls={pickerButton => <div className="bridge-editor-controls">
         <input type="file" multiple ref={fileInput} onChange={e => {
           const list = Array.from(e.currentTarget.files ?? []);
           e.currentTarget.value = '';
@@ -1718,7 +1718,7 @@ function App() {
         {pickerButton}
         <ChatAccessPopover writable={writeMode} compact={phone}>{renderChatAccess()}</ChatAccessPopover>
         <div className="composer-actions">
-          <ModelPicker key={status?.cli?.accountId} request={api} unavailableReason={codexNotice} revision={status?.codexLimitsRevision}
+          <ModelPicker key={status?.cli?.accountId} phone={phone} request={api} unavailableReason={codexNotice} revision={status?.codexLimitsRevision}
             model={chatModel} options={chatModels} effort={chatModel.startsWith('glm') && chatReasoning === 'medium' ? 'high' : chatReasoning}
             levels={chatReasoningOptions} disabled={!canEdit || !canEditChatDetails || chatBusy || pending || modelsLoading}
             onModel={model => void changeModel(model)} onEffort={value => { const variant = chatChoices.variants.get(value); if (variant) void changeModel(variant); else void changeReasoning(value); }} />
@@ -2435,7 +2435,8 @@ function LinkedFastkoreNotice({ target, elsewhere }: { target?: FastkoreNavigati
   </p>;
 }
 
-function ModelPicker({ request, unavailableReason, revision, model, options, effort, levels, disabled, onModel, onEffort }: {
+function ModelPicker({ request, unavailableReason, revision, model, options, effort, levels, disabled, onModel, onEffort, phone }: {
+  phone: boolean;
   request: typeof api; unavailableReason: string; revision?: number; model: string;
   options: { value: string; label: string }[]; effort: NonNullable<Settings['reasoningEffort']>; levels: typeof reasoningOptions;
   disabled: boolean; onModel: (model: string) => void; onEffort: (effort: NonNullable<Settings['reasoningEffort']>) => void;
@@ -2478,9 +2479,11 @@ function ModelPicker({ request, unavailableReason, revision, model, options, eff
     };
   }, [refresh, revision, unavailableReason]);
 
+  const limits = <ModelLimits inline={phone} limits={byModel[model] ?? null} loading={loading} refresh={refresh} unavailableReason={unavailableReason} model={model} />;
   return <>
-    <LimitsButton limits={byModel[model] ?? null} loading={loading} refresh={refresh} unavailableReason={unavailableReason} model={model} />
+    {!phone && limits}
     <ChatModelControls model={model} effort={effort} levels={levels} disabled={disabled} onModel={onModel} onEffort={onEffort}
+      limits={phone ? { content: limits, refresh } : undefined}
       models={options.map(option => {
         const limits = byModel[option.value || model];
         const windows = limits?.buckets.flatMap(bucket => bucket.windows) ?? [];
@@ -2491,45 +2494,49 @@ function ModelPicker({ request, unavailableReason, revision, model, options, eff
   </>;
 }
 
-function LimitsButton({ limits, loading, refresh, unavailableReason, model }: {
+function ModelLimits({ limits, loading, refresh, unavailableReason, model, inline }: {
+  inline: boolean;
   limits: CodexLimits | null; loading: boolean; refresh: () => Promise<void>; unavailableReason: string; model: string;
 }) {
-
   const windows = unavailableReason ? [] : limits?.buckets.flatMap(bucket => bucket.windows) ?? [];
-  if (!limits || !windows.length) return null;
-  const remaining = Math.min(...windows.map(window => remainingPercent(window.usedPercent)));
-  const remainingLabel = `Осталось ${limitPercentFormat.format(remaining)}%`;
+  if (!inline && !windows.length) return null;
   const provider = limits?.provider ?? providerForModel(model) ?? 'codex';
   const heading = provider === 'codex' ? 'Лимиты Codex' : provider === 'glm' ? 'Лимиты Z.ai' : provider === 'gigachat' ? 'Лимиты GigaChat' : 'Лимиты Google';
+  const notice = unavailableReason || limits?.unavailableReason || (!windows.length && (loading ? 'Загрузка лимитов…' : 'Лимиты пока недоступны'));
+  const remaining = windows.length ? Math.min(...windows.map(window => remainingPercent(window.usedPercent))) : 0;
+  const remainingLabel = `Осталось ${limitPercentFormat.format(remaining)}%`;
+  const ring = windows.length > 0 && <svg className="limit-ring" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+        <circle className="limit-ring-track" cx="10" cy="10" r="8" />
+        {remaining > 0 && <circle className="limit-ring-value" cx="10" cy="10" r="8" pathLength="100"
+          strokeDasharray={`${remaining} 100`} transform="rotate(-90 10 10)" />}
+      </svg>;
+  const panel = <div className={inline ? 'model-limits model-limits-inline' : 'model-limits limits-popover'}>
+    <header><h3>{inline && ring}{heading}</h3><button className="workspace-icon" title="Обновить лимиты" aria-label="Обновить лимиты" disabled={loading || !!unavailableReason} onClick={() => void refresh()}><RefreshCw size={14} /></button></header>
+    {notice && <p role="status">{notice}</p>}
+    {!unavailableReason && limits?.buckets.map((bucket, index) => <section key={index}>
+      {limits.buckets.length > 1 && <b>{bucket.name}</b>}
+      {bucket.windows.map((window, row) => {
+        const left = remainingPercent(window.usedPercent);
+        const mins = window.windowDurationMins;
+        const label = window.label ?? (mins ? (mins % 1440 === 0 ? mins / 1440 + ' дн.' : mins % 60 === 0 ? mins / 60 + ' ч' : mins + ' мин') : 'Лимит');
+        return <div key={row}><div className="limit-window"><span>{label}</span><span>Осталось {limitPercentFormat.format(left)}%</span></div>
+          <progress value={left} max={100} aria-label={'Остаток за ' + label} />
+          {!!window.resetsAt && <small>Обновится {new Date(window.resetsAt * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}</small>}
+        </div>;
+      })}
+    </section>)}
+    {!unavailableReason && limits?.resetsAvailable != null && <p>Доступно сбросов: {limits.resetsAvailable}</p>}
+  </div>;
+  if (inline) return panel;
   const title = `${heading} · ${remainingLabel.toLowerCase()}`;
   return <details className="limits-control"
     onToggle={e => { if (e.currentTarget.open) void refresh(); }}
     onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
     onKeyDown={e => { if (e.key === 'Escape') { e.currentTarget.open = false; e.currentTarget.querySelector('summary')?.focus(); } }}>
     <summary className="workspace-icon" aria-label={heading} aria-description={remainingLabel} title={title}>
-      <svg className="limit-ring" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
-        <circle className="limit-ring-track" cx="10" cy="10" r="8" />
-        {remaining > 0 && <circle className="limit-ring-value" cx="10" cy="10" r="8" pathLength="100"
-          strokeDasharray={`${remaining} 100`} transform="rotate(-90 10 10)" />}
-      </svg>
+      {ring}
     </summary>
-    <div className="limits-popover">
-      <header><h3>{heading}</h3><button className="workspace-icon" title="Обновить лимиты" aria-label="Обновить лимиты" disabled={loading || !!unavailableReason} onClick={() => void refresh()}><RefreshCw size={14} /></button></header>
-      {limits.unavailableReason && <p role="status">{limits.unavailableReason}</p>}
-      {limits.buckets.map((bucket, index) => <section key={index}>
-        {limits.buckets.length > 1 && <b>{bucket.name}</b>}
-        {bucket.windows.map((window, row) => {
-          const left = remainingPercent(window.usedPercent);
-          const mins = window.windowDurationMins;
-          const label = window.label ?? (mins ? (mins % 1440 === 0 ? mins / 1440 + ' дн.' : mins % 60 === 0 ? mins / 60 + ' ч' : mins + ' мин') : 'Лимит');
-          return <div key={row}><div className="limit-window"><span>{label}</span><span>Осталось {limitPercentFormat.format(left)}%</span></div>
-            <progress value={left} max={100} aria-label={'Остаток за ' + label} />
-            {!!window.resetsAt && <small>Обновится {new Date(window.resetsAt * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}</small>}
-          </div>;
-        })}
-      </section>)}
-      {!unavailableReason && limits?.resetsAvailable != null && <p>Доступно сбросов: {limits.resetsAvailable}</p>}
-    </div>
+    {panel}
   </details>;
 }
 

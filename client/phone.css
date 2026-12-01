@@ -37,13 +37,30 @@
 [data-phone] .composer-project { gap: 3px 8px; padding: 4px 8px; }
 [data-phone] .composer-project-picker, [data-phone] .composer-project .workspace-select { max-width: 100%; }
 [data-phone] .bridge-editor textarea { font-size: 16px; min-height: 52px; max-height: 20vh; }
-[data-phone] .bridge-editor-controls { display: flex; flex-wrap: wrap; gap: 0; padding: 2px 6px 6px; }
-[data-phone] .composer-actions { gap: 0; max-width: 100%; }
-[data-phone] .bridge-editor-controls .workspace-icon, [data-phone] .composer-actions .dictation-button,
-[data-phone] .bridge-send, [data-phone] .composer-access-trigger { width: 40px; height: 40px; }
+[data-phone] .bridge-editor-controls {
+  --phone-tool-width: clamp(28px, calc(var(--workspace-viewport-width) * .1), 40px);
+  flex-wrap: nowrap; gap: 0; padding: 2px 6px 6px;
+}
+[data-phone] .composer-actions { justify-content: flex-end; flex: 1; gap: 0; }
+[data-phone] .bridge-editor-controls > .workspace-icon, [data-phone] .composer-actions .dictation-button,
+[data-phone] .bridge-send, [data-phone] .composer-access-trigger { width: var(--phone-tool-width); height: 40px; }
 [data-phone] .composer-actions .chat-model-trigger { min-height: 40px; }
-[data-phone] .composer-access-trigger { width: auto; padding: 0 6px; justify-content: center; }
-[data-phone] .composer-access-popover, [data-phone] .chat-model-popover, [data-phone] .limits-popover {
+[data-phone] .composer-access-trigger { padding: 0; justify-content: center; }
+[data-phone] .phone-access-mode { margin: 0 0 8px; color: var(--text-secondary); }
+[data-phone] .chat-model-selection { display: flex; }
+[data-phone] .chat-model-effort { display: none; }
+[data-phone] .effort-popover .model-limits-inline { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+[data-phone] .model-list-popover .model-limits-inline { padding: 6px 9px 10px; border-bottom: 1px solid var(--border); }
+[data-phone] .model-limits-inline h3 { display: flex; align-items: center; gap: 8px; }
+[data-phone] .model-limits-inline .workspace-icon { width: 40px; height: 40px; }
+[data-phone] .phone-suggestion {
+  display: flex; align-items: center; gap: 8px; max-width: calc(100% - 20px); min-height: 40px;
+  margin: 8px 10px 0; padding: 6px 10px; border-radius: 9px; border: 1px solid var(--control-border);
+  text-align: left; color: var(--text-secondary); background: var(--control); overflow-wrap: anywhere;
+}
+[data-phone] .phone-suggestion span { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+[data-phone] .phone-suggestion svg { flex: none; color: var(--accent-strong); }
+[data-phone] .composer-access-popover, [data-phone] .chat-model-popover {
   position: fixed; left: 10px; right: 10px; bottom: calc(62px + env(safe-area-inset-bottom) + var(--phone-keyboard-inset, 0px) / var(--interface-scale, 1));
   width: auto; max-width: 400px; margin: 0 auto; max-height: calc(var(--workspace-viewport-height) * .6); overflow-y: auto;
 }
