@@ -33,6 +33,7 @@ export interface OperationSummary {
   processing?: { state: ContentState; coverage: Coverage; failure?: string };
 }
 export interface LibraryFolderSummary {
+  semanticEnabled: boolean;
   external?: ExternalSummary;
   id: string; name: string; description: string; profile: LibraryProfile; classification: LibraryClassification; outputPolicy: OutputPolicy;
   active: boolean;

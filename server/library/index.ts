@@ -122,11 +122,14 @@ export class ProjectLibrary {
     const strict = scope.entries.some(e => e.outputPolicy === 'explanation_only');
     return { scope, strict, closed, hashKey: ':library:' + scope.hash, toolsSupported };
   }
+  private semanticFor(scope: RunLibraryScope) {
+    return this.semantic && scope.entries.some(e => this.registry.folderRow(e.folderId)?.semantic_enabled) ? this.semantic : undefined;
+  }
   tools(other: CodexTools | undefined, context: { runId: string; userId: string; scope: RunLibraryScope; authorize: () => void }) {
     const log = new RunReadLog(context.runId);
-    return { tools: withLibrary(other, { ...context, registry: this.registry, policy: this.policy, reader: this.reader, semantic: this.semantic }, log), log };
+    return { tools: withLibrary(other, { ...context, registry: this.registry, policy: this.policy, reader: this.reader, semantic: this.semanticFor(context.scope) }, log), log };
   }
-  instructions(scope: RunLibraryScope) { return libraryInstructions(scope); }
+  instructions(scope: RunLibraryScope) { return libraryInstructions(scope, Boolean(this.semanticFor(scope))); }
   /**
    * Server-side check before a library-backed answer is published: current rights and verbatim reproduction. Content changes during the
    * answer are not checked (owner decision). Include any text shown by structured visual blocks in the check.

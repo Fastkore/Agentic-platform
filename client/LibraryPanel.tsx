@@ -20,12 +20,31 @@ import './library.css';
 export const profileLabels: Record<LibraryProfile, string> = { documents: 'Документы', code: 'Исходники' };
 export const outputModes: Record<OutputPolicy, string> = { explanation_only: 'Только объяснение', excerpts_allowed: 'Короткие цитаты' };
 const options = (record: Record<string, string>) => Object.entries(record).map(([value, label]) => ({ value, label }));
-export type FolderDraft = Pick<LibraryFolderSummary, 'name' | 'description' | 'profile' | 'outputPolicy' | 'active'> & { publicFileLinks?: boolean };
-export const emptyFolderDraft: FolderDraft = { name: '', description: '', profile: 'documents', active: true, outputPolicy: 'explanation_only' };
+export type FolderDraft = Pick<LibraryFolderSummary, 'name' | 'description' | 'profile' | 'outputPolicy' | 'active' | 'semanticEnabled'> & { publicFileLinks?: boolean };
+export const emptyFolderDraft: FolderDraft = { name: '', description: '', profile: 'documents', active: true, semanticEnabled:false, outputPolicy: 'explanation_only' };
 const statusLabel = (active: boolean) => active ? 'Активна' : 'Неактивна';
 
+export function FolderSemanticControl({request,checked,disabled,onChange}: {
+  request: Request; checked: boolean; disabled?: boolean; onChange: (enabled:boolean) => void;
+}) {
+  const [semanticAvailable, setSemanticAvailable] = useState(false);
+  useEffect(() => {
+    let active = true;
+    request<{available:boolean}>('/api/library/semantic/availability')
+      .then(value => { if (active) setSemanticAvailable(value.available); })
+      .catch(() => { if (active) setSemanticAvailable(false); });
+    return () => { active = false; };
+  }, [request]);
+  return <div className="library-wide"><label>Семантический поиск FRIDA
+      <PermissionSwitch name="Семантический поиск FRIDA для этой библиотеки" checked={checked}
+        disabled={disabled || (!semanticAvailable && !checked)}
+        onChange={onChange} />
+    </label><small>{semanticAvailable ? 'Индексировать материалы этой библиотеки для поиска по смыслу.' : 'Для включения нужен доступный сервис FRIDA с GPU.'}</small></div>;
+}
+
 /** Folder settings form shared by creation and editing. */
-export function FolderForm({ draft, setDraft, isAdmin, disabled, cloud = false, compact = false }: {
+export function FolderForm({ request, draft, setDraft, isAdmin, disabled, cloud = false, compact = false }: {
+  request: Request;
   draft: FolderDraft; setDraft: (draft: FolderDraft) => void; isAdmin: boolean; disabled?: boolean; cloud?: boolean; compact?: boolean;
 }) {
   const name = <input id="library-name" type="text" required maxLength={120} value={draft.name} disabled={disabled} autoFocus={compact}
@@ -51,6 +70,8 @@ export function FolderForm({ draft, setDraft, isAdmin, disabled, cloud = false, 
         onChange={value => setDraft({ ...draft, publicFileLinks: value === 'on' })} />
       <small>В режиме «Короткие цитаты» по запросу сотрудника агент может открыть отдельный файл всем, у кого есть ссылка.</small></div>}
     {isAdmin && !compact && <div className="library-active-field"><span>Доступ</span>{activeStatus}</div>}
+    <FolderSemanticControl request={request} checked={draft.semanticEnabled} disabled={disabled}
+      onChange={semanticEnabled => setDraft({...draft,semanticEnabled})} />
     <div className="library-wide"><label htmlFor="library-description">Назначение</label><input id="library-description" maxLength={2000} value={draft.description} disabled={disabled}
       onChange={e => setDraft({ ...draft, description: e.target.value })} placeholder="Что здесь лежит и для каких вопросов" /></div>
   </div>;
@@ -199,7 +220,7 @@ export function CreateLibraryForm({ kind, request, pending, submit, cancel, proj
         : <SettingsSpinner inline label="Проверяем хранилище…" />}
     </fieldset>
     {showDetails && <>
-      <FolderForm draft={draft} setDraft={setDraft} isAdmin disabled={pending} cloud={kind === 'external'} compact={kind === 'external'} />
+      <FolderForm request={request} draft={draft} setDraft={setDraft} isAdmin disabled={pending} cloud={kind === 'external'} compact={kind === 'external'} />
     </>}
     {showDetails && project && <p className="help">Библиотека подключится к этому проекту. Доступ агентам можно назначить на вкладке прав.</p>}
     {kind === 'external' && selection && error && <p className="inline-error" role="alert">{error}</p>}
@@ -279,6 +300,7 @@ export function LibraryPanel({ request, isAdmin, initialAccountsProvider }: { re
   const folder = folders?.find(f => f.id === selected);
   const currentDraft: FolderDraft | undefined = folder && {
     name: folder.name, description: folder.description, profile: folder.profile, outputPolicy: folder.outputPolicy, active: folder.active,
+    semanticEnabled: folder.semanticEnabled,
     publicFileLinks: isAdmin ? folder.external?.publicFileLinks : undefined,
   };
   const editDraft = editing?.draft ?? currentDraft;
@@ -324,7 +346,7 @@ export function LibraryPanel({ request, isAdmin, initialAccountsProvider }: { re
           setEditing(undefined);
         }, 'Настройки сохранены.');
       }}>
-        <FolderForm cloud={!!folder.external} draft={editDraft} isAdmin={isAdmin} disabled={pending}
+        <FolderForm request={request} cloud={!!folder.external} draft={editDraft} isAdmin={isAdmin} disabled={pending}
           setDraft={next => setEditing({ draft: next, revision: editing?.revision ?? folder.revision })} />
         {folder.classification === 'restricted' && editDraft.active && <p className="help">Для этой папки также действуют правила закрытого анализа.</p>}
         <div className="settings-actions">

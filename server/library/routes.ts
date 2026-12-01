@@ -38,6 +38,11 @@ export function libraryRoutes(app: FastifyInstance, deps: LibraryRouteDeps) {
   };
 
   app.get(base + '/storage', async request => { admin(request); return registry.storageStatus(); });
+  async function semanticAvailable() {
+    const status = await deps.semanticStatus();
+    return status.enabled && status.cudaAvailable === true;
+  }
+  app.get(base + '/semantic/availability', async request => { actor(request); return {available:await semanticAvailable()}; });
   app.get(base + '/semantic', async request => { admin(request); return deps.semanticStatus(); });
   app.put<{Body:{enabled:boolean; device?:FridaDevice}}>(base + '/semantic', {schema:{body:obj({enabled:{type:'boolean'},device:{enum:fridaDevices}},['enabled'])}}, async request => {
     admin(request);
@@ -104,12 +109,14 @@ export function libraryRoutes(app: FastifyInstance, deps: LibraryRouteDeps) {
   });
   app.get(base + '/audit', async request => { admin(request); return registry.auditPage(); });
   app.get(base, async request => registry.listFolders(actor(request)));
-  app.post<{ Body: { name: string; description?: string; profile?: LibraryProfile; classification?: LibraryClassification; outputPolicy?: OutputPolicy; publicFileLinks?: boolean; active?: boolean; quotaBytes?: number; external?: ExternalSelection;
+  app.post<{ Body: { name: string; description?: string; profile?: LibraryProfile; classification?: LibraryClassification; outputPolicy?: OutputPolicy; publicFileLinks?: boolean; semanticEnabled?: boolean; active?: boolean; quotaBytes?: number; external?: ExternalSelection;
     managers?: { userId: string; actions: LibraryAction[] }[] } }>(base, { schema: { body: obj({
       name: { type: 'string', minLength: 1, maxLength: 120 }, description: { type: 'string', maxLength: 2000 }, profile: { enum: ['code', 'documents'] },
-      classification: { enum: ['shared', 'restricted'] }, outputPolicy, publicFileLinks: { type: 'boolean' }, active: { type: 'boolean' }, quotaBytes: { type: 'integer', minimum: 1 }, managers, external: selection }, ['name']) } },
+      classification: { enum: ['shared', 'restricted'] }, outputPolicy, publicFileLinks: { type: 'boolean' }, semanticEnabled: { type: 'boolean' }, active: { type: 'boolean' }, quotaBytes: { type: 'integer', minimum: 1 }, managers, external: selection }, ['name']) } },
   async (request, reply) => {
-    const folder = registry.createFolder(actor(request), request.body);
+    const owner = admin(request);
+    if (request.body.semanticEnabled && !(await semanticAvailable())) throw new BridgeError('Для включения индекса нужен доступный сервис FRIDA с GPU.',409);
+    const folder = registry.createFolder(owner, request.body);
     if (request.body.external) {
       registry.external.auth.discard(request.body.external.connection);
       registry.external.schedule(folder.id);
@@ -119,10 +126,16 @@ export function libraryRoutes(app: FastifyInstance, deps: LibraryRouteDeps) {
   });
   app.get<{ Params: { folderId: string } }>(base + '/:folderId', { schema: { params: folderParams } }, async request => registry.getFolder(actor(request), request.params.folderId));
   app.patch<{ Params: { folderId: string }; Body: { revision: number; name?: string; description?: string; profile?: LibraryProfile; classification?: LibraryClassification;
-    outputPolicy?: OutputPolicy; publicFileLinks?: boolean; active?: boolean; quotaBytes?: number; managers?: { userId: string; actions: LibraryAction[] }[] } }>(base + '/:folderId', { schema: { params: folderParams, body: obj({
+    outputPolicy?: OutputPolicy; publicFileLinks?: boolean; semanticEnabled?: boolean; active?: boolean; quotaBytes?: number; managers?: { userId: string; actions: LibraryAction[] }[] } }>(base + '/:folderId', { schema: { params: folderParams, body: obj({
       revision, name: { type: 'string', minLength: 1, maxLength: 120 }, description: { type: 'string', maxLength: 2000 }, profile: { enum: ['code', 'documents'] },
-      classification: { enum: ['shared', 'restricted'] }, outputPolicy, publicFileLinks: { type: 'boolean' }, active: { type: 'boolean' }, quotaBytes: { type: 'integer', minimum: 1 }, managers }, ['revision']) } },
-  async request => registry.updateFolder(actor(request), request.params.folderId, request.body));
+      classification: { enum: ['shared', 'restricted'] }, outputPolicy, publicFileLinks: { type: 'boolean' }, semanticEnabled: { type: 'boolean' }, active: { type: 'boolean' }, quotaBytes: { type: 'integer', minimum: 1 }, managers }, ['revision']) } },
+  async request => {
+    const owner = actor(request);
+    const folder = registry.requireFolder(owner,request.params.folderId,'manage');
+    if (request.body.semanticEnabled && !folder.semantic_enabled && !(await semanticAvailable()))
+      throw new BridgeError('Для включения индекса нужен доступный сервис FRIDA с GPU.',409);
+    return registry.updateFolder(owner,folder.id,request.body);
+  });
   app.delete<{ Params: { folderId: string }; Querystring: { revision: string } }>(base + '/:folderId',
     { schema: { params: folderParams, querystring: obj({ revision: { type: 'string', pattern: '^[0-9]{1,10}$' } }, ['revision']) } },
     async request => registry.deleteFolder(actor(request), request.params.folderId, Number(request.query.revision)));

@@ -9,7 +9,7 @@ import { Select } from './Select';
 import { PermissionSwitch } from './PermissionSwitch';
 import { formatFileCount, type Request } from './library-upload';
 import { folderLine, LibraryFolderCard, useLibraryRefresh } from './LibraryFolderCard';
-import { CreateLibraryForm, LibraryToolbar, LibraryRemovalDialog, libraryTabCounts, libraryTabs, LibraryKindIcon, type LibraryKind, outputModes, profileLabels } from './LibraryPanel';
+import { FolderSemanticControl, CreateLibraryForm, LibraryToolbar, LibraryRemovalDialog, libraryTabCounts, libraryTabs, LibraryKindIcon, type LibraryKind, outputModes, profileLabels } from './LibraryPanel';
 import './specialists.css';
 import './library.css';
 
@@ -109,6 +109,9 @@ export function ProjectLibraryPanel({ project, request, section, isAdmin, initia
               {c.folderActive && c.classification === 'restricted' && <p className="library-warning">Для этой папки также действуют правила закрытого анализа.</p>}
               <p className="help">Агенты: {assigned.length ? assigned.join(', ') : 'не назначены — агент папку не использует'}</p>
             </div>
+            {open && folder?.canManage && <FolderSemanticControl request={request} checked={folder.semanticEnabled} disabled={pending}
+              onChange={semanticEnabled => void act(() => request('/api/library/' + folder.id, {method:'PATCH',
+                body:JSON.stringify({revision:folder.revision,semanticEnabled})}))} />}
             {open && folder && <LibraryFolderCard request={request} folder={folder} isAdmin={isAdmin} reload={reload} openAccounts={openAccounts} />}
             {c.canManage && <div className="settings-actions library-card-actions">
               <Select className="settings-select" label="Режим выдачи" value={c.outputPolicy} options={options(outputModes)} disabled={pending} fitContent

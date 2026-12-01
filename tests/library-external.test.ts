@@ -8,6 +8,7 @@ import path from 'node:path';
 import { LibraryRegistry } from '../server/library/registry.js';
 import { LibraryIndexer } from '../server/library/indexer.js';
 import { LibraryReader } from '../server/library/reader.js';
+import { SemanticLibrary } from '../server/library/semantic.js';
 import { CloudDrive, providers } from '../server/library/cloud-drive.js';
 import { admin, startOperation } from './library-helpers.js';
 
@@ -20,6 +21,10 @@ test('Dropbox app folder root can be selected and synced, but a full Dropbox roo
   registry.settings.write('dropbox', { id: 'test-client', secret: 'test-secret' });
   const file = { '.tag': 'file', id: 'id:file', name: 'manual.txt', size: 6, rev: 'example', path_display: '/manual.txt' };
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (String(url) === 'http://frida.test/text') {
+      const { texts } = JSON.parse(String(init.body)) as { texts: string[] };
+      return Response.json(texts.map(() => Buffer.alloc(8192).toString('base64')));
+    }
     if (url === providers.dropbox.token) {
       const code = (init.body as URLSearchParams).get('code');
       return Response.json({ access_token: code, account_id: 'dbid:' + code, expires_in: 3600 });
@@ -57,6 +62,21 @@ test('Dropbox app folder root can be selected and synced, but a full Dropbox roo
   const id = created.json().id;
   await registry.external.sync(id);
   assert.equal(registry.db.prepare('SELECT total_files FROM states WHERE folder_id=?').get(id)?.total_files, 1);
+  await f.workspace.library.indexer.drain();
+  const search = new SemanticLibrary(registry,'http://frida.test');
+  try {
+    const cloud = registry.getFolder(admin,id);
+    assert.equal(cloud.semanticEnabled,false);
+    assert.equal(await search.indexOne(),false);
+    registry.updateFolder(admin,id,{revision:cloud.revision,semanticEnabled:true});
+    registry.db.prepare('UPDATE external_sources SET error=? WHERE folder_id=?').run('Нет подключения',id);
+    assert.equal(await search.indexOne(),false);
+    registry.db.prepare('UPDATE external_sources SET error=NULL WHERE folder_id=?').run(id);
+    assert.equal(await search.indexOne(),true);
+    const stateId = registry.folderRow(id)!.current_state!;
+    const found = await search.search([{folderId:id,stateId}],'manual','',0,new AbortController().signal);
+    assert.deepEqual(found.hits.map(hit=>hit.path),['manual.txt']);
+  } finally { await search.stop(); }
   const account = registry.external.auth.accounts().find(account => account.libraries === 1)!;
   const reopened = (await f.req('POST', api + '/accounts/use', f.admin, { provider: 'dropbox', account: account.id })).json();
   const listing = await f.req('POST', api + '/folders', f.admin, { connection: reopened.state, includeAppFolder: true, includeConnected: true });
@@ -76,7 +96,7 @@ test('existing drive libraries retain their own encrypted credentials after the 
   const before = new LibraryRegistry(root,{});
   const folder = before.createFolder(admin,{name:'Old docs'});
   const sealed = before.settings.seal({access:'old-access',expires:Date.now()+3600_000});
-  before.db.exec('ALTER TABLE external_sources DROP COLUMN public_file_links; DROP INDEX external_sources_account; ALTER TABLE external_sources DROP COLUMN account_id; DROP TABLE drive_accounts; PRAGMA user_version=4');
+  before.db.exec('ALTER TABLE folders DROP COLUMN semantic_enabled; ALTER TABLE external_sources DROP COLUMN public_file_links; DROP INDEX external_sources_account; ALTER TABLE external_sources DROP COLUMN account_id; DROP TABLE drive_accounts; PRAGMA user_version=4');
   before.db.prepare('INSERT INTO external_sources(folder_id,provider,remote_id,identity,name,credentials) VALUES (?,?,?,?,?,?)')
     .run(folder.id,'google','docs','docs','Docs',sealed);
   before.close();

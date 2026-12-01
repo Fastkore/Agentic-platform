@@ -10,7 +10,8 @@ try {
     const rows = db.prepare(`SELECT f.sha256,f.size,f.content,x.processed_at,x.media_type,b.object_key
       FROM folders d JOIN state_files f ON f.state_id=d.current_state JOIN contents x USING(sha256,size)
       JOIN blobs b ON b.id=f.blob_id LEFT JOIN frida_v2_documents j ON j.sha256=f.sha256 AND j.size=f.size
-      WHERE d.deleted_at IS NULL AND d.active=1 AND ${eligible}
+      WHERE d.deleted_at IS NULL AND d.active=1 AND d.semantic_enabled=1 AND ${eligible}
+      AND NOT EXISTS (SELECT 1 FROM external_sources e WHERE e.folder_id=d.id AND e.error IS NOT NULL)
       AND (j.sha256 IS NULL OR j.processed_at<>x.processed_at OR j.retry_at BETWEEN 1 AND ?)
       ORDER BY (x.media_type='application/pdf') DESC,x.processed_at DESC LIMIT 128`).all(Date.now());
     const unique = new Map(rows.map(row => [row.content, row]));
@@ -27,6 +28,7 @@ try {
     db.exec('PRAGMA busy_timeout=5000; BEGIN');
     const base = `WITH allowed AS MATERIALIZED (SELECT f.*,t.value->>'folder' AS folderId,x.processed_at,x.media_type
       FROM json_each(?) t JOIN state_files f ON f.state_id=t.value->>'state' JOIN contents x USING(sha256,size)
+      JOIN folders d ON d.id=t.value->>'folder' AND d.semantic_enabled=1 AND d.deleted_at IS NULL AND d.active=1
       WHERE ${eligible} AND instr(f.path,?)=1 AND (json_type(t.value,'$.paths')='null' OR
       f.path IN (SELECT value FROM json_each(t.value,'$.paths'))))`;
 

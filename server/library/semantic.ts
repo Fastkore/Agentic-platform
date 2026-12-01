@@ -38,7 +38,7 @@ export class SemanticLibrary {
     clearTimeout(this.timer);
     await this.running;
   }
-  private async vectors(path: string, body: string | Uint8Array<ArrayBuffer>, signal: AbortSignal, expected?: number) {
+  private async vectors(path: string, body: string | Uint8Array<ArrayBuffer>, signal: AbortSignal, expected?: number, stillNeeded?: () => boolean) {
     // Document responses can stream one vector per page. Bound inactivity, not total document duration.
     const stalled = new AbortController();
     const timer = setTimeout(() => stalled.abort(), 600000);
@@ -51,6 +51,7 @@ export class SemanticLibrary {
       const parts: Buffer[] = [];
       let bytes = 0;
       for await (const chunk of response.body) {
+        if (stillNeeded && !stillNeeded()) throw new Error('Состав индексируемых библиотек изменился.');
         timer.refresh();
         bytes += chunk.length;
         if (bytes > 3*1024*1024) throw new Error('Oversized FRIDA response');
@@ -74,11 +75,12 @@ export class SemanticLibrary {
     const file = this.queue.shift();
     if (!file) return false;
     // A folder can be deleted or updated while a batch is waiting for the GPU.
-    const current = db.prepare(`SELECT 1 FROM state_files f JOIN folders d ON d.current_state=f.state_id
+    const sourceQuery = db.prepare(`SELECT 1 FROM state_files f JOIN folders d ON d.current_state=f.state_id
       JOIN contents x USING(sha256,size) JOIN blobs b ON b.id=f.blob_id
-      WHERE f.sha256=? AND f.size=? AND x.processed_at=? AND b.object_key=? AND d.active=1 AND d.deleted_at IS NULL LIMIT 1`)
-      .get(file.sha256,file.size,file.processed_at,file.object_key);
-    if (!current) return true;
+      WHERE f.sha256=? AND f.size=? AND x.processed_at=? AND b.object_key=? AND d.active=1 AND d.semantic_enabled=1 AND d.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM external_sources e WHERE e.folder_id=d.id AND e.error IS NOT NULL) LIMIT 1`);
+    const current = () => Boolean(sourceQuery.get(file.sha256,file.size,file.processed_at,file.object_key));
+    if (!current()) return true;
     const units: Unit[] = [];
     try {
       if (file.media_type === 'application/pdf') {
@@ -86,7 +88,7 @@ export class SemanticLibrary {
         const stream = await this.registry.objectStore(file.object_key).stream(file.object_key,signal);
         const chunks: Buffer[] = [];
         for await (const bytes of stream) chunks.push(bytes as Buffer);
-        const pages = await this.vectors('/pdf',new Uint8Array(Buffer.concat(chunks)),signal);
+        const pages = await this.vectors('/pdf',new Uint8Array(Buffer.concat(chunks)),signal,undefined,current);
         pages.forEach((vector,i) => units.push({position:i+1,excerpt:'',vector}));
       } else {
         const chunks = db.prepare(`SELECT c.start_line,c.text FROM chunk_refs r JOIN chunks c ON c.rowid=r.chunk_rowid
@@ -100,6 +102,7 @@ export class SemanticLibrary {
           }
         }
         for (let i=0;i<passages.length;i+=8) {
+          if (!current()) return true;
           const batch = passages.slice(i,i+8);
           const vectors = await this.vectors('/text',JSON.stringify({texts:batch.map(p=>p.text)}),signal,batch.length);
           batch.forEach((p,j)=>units.push({position:p.position,excerpt:p.text.slice(0,300),vector:vectors[j]}));
@@ -107,6 +110,7 @@ export class SemanticLibrary {
       }
     } catch (error) {
       signal.throwIfAborted();
+      if (!current()) return true;
       const unsupported = error instanceof BridgeError && error.statusCode === 413;
       db.prepare(`INSERT INTO frida_v2_documents SELECT sha256,size,processed_at,? FROM contents
         WHERE sha256=? AND size=? AND processed_at=? ON CONFLICT(sha256,size) DO UPDATE SET
@@ -117,6 +121,7 @@ export class SemanticLibrary {
     }
     signal.throwIfAborted();
     this.registry.tx(() => {
+      if (!current()) return;
       const saved = db.prepare(`INSERT OR REPLACE INTO frida_v2_documents SELECT sha256,size,processed_at,0 FROM contents
         WHERE sha256=? AND size=? AND processed_at=?`).run(file.sha256,file.size,file.processed_at);
       if (saved.changes) {
