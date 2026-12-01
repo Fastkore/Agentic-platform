@@ -1,7 +1,7 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, type LucideIcon } from 'lucide-react';
-import { interfaceScale } from './interface-scale';
+import { interfaceScale, visibleBottom } from './interface-scale';
 
 export interface SelectOption { value: string; label: string; icon?: LucideIcon; image?: string; disabled?: boolean; detail?: string; detailTitle?: string }
 export interface SelectHandle { open(): void }
@@ -100,7 +100,8 @@ export function Select({ options, value, onChange, id, label, className = '', pl
       if (event?.target === menu.current) return;
       const rect = button.getBoundingClientRect();
       const dialog = button.closest('dialog')?.getBoundingClientRect();
-      if (rect.bottom <= Math.max(0, dialog?.top ?? 0) || rect.top >= Math.min(innerHeight, dialog?.bottom ?? innerHeight)) {
+      const bottom = visibleBottom(button);
+      if (rect.bottom <= Math.max(0, dialog?.top ?? 0) || rect.top >= Math.min(bottom, dialog?.bottom ?? bottom)) {
         setOpen(false);
         return;
       }
@@ -109,7 +110,7 @@ export function Select({ options, value, onChange, id, label, className = '', pl
       const width = Math.min(Math.max(fitContent ? 340 : 180, rect.width / scale), viewportWidth - 16);
       const contentHeight = menu.current ? menu.current.scrollHeight + 2 : options.length * 36 + 10;
       const idealHeight = fitContent ? contentHeight : Math.min(270, contentHeight);
-      const below = viewportHeight - rect.bottom / scale - 14, above = rect.top / scale - 14;
+      const below = (bottom - rect.bottom) / scale - 14, above = rect.top / scale - 14;
       const opensUp = idealHeight > below && above > below;
       setPlacement({
         width,
@@ -122,8 +123,14 @@ export function Select({ options, value, onChange, id, label, className = '', pl
     const observer = new ResizeObserver(() => measure());
     if (menu.current) observer.observe(menu.current);
     window.addEventListener('resize', measure);
+    window.visualViewport?.addEventListener('resize', measure);
     document.addEventListener('scroll', measure, true);
-    return () => { observer.disconnect(); window.removeEventListener('resize', measure); document.removeEventListener('scroll', measure, true); };
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+      window.visualViewport?.removeEventListener('resize', measure);
+      document.removeEventListener('scroll', measure, true);
+    };
   }, [expanded, options.length, fitContent, !!placement]);
 
   useEffect(() => {

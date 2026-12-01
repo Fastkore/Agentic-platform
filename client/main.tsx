@@ -1,3 +1,4 @@
+import './webview-compat';
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ExternalProvider } from '../shared/library';
@@ -5,6 +6,8 @@ import { Archive, ArrowUp, BarChart3, Bot, Box, Camera, Check, ChevronDown, Chev
 import { assistantAvatarSrc, assistantName, assistantProjectId, maxProjectInstructions, interfaceScales, sharedChatWaitMessage, unassignedChatsLabel, type AgentSummary, type Attachment, type Chat, type ChatView, type ChatSummary, type CodexLimits, type FastkoreAuthentication, type FastkoreNavigationTarget, type FileStorageStatus, type InterfaceScale, type ModelCatalog, type ProjectSummary, type RelatedChatSummary, type Run, type Settings, type Status, type UnassignedChatSummary, type User } from '../shared/types';
 import './style.css';
 import './workspace.css';
+import './phone.css';
+import { usePhoneLayout } from './phone-layout';
 import { ChatFileDrop } from './ChatFileDrop';
 import { ChatFilesDialog } from './ChatFilesDialog';
 import { ExecutionConcurrencySettings } from './ExecutionConcurrencySettings';
@@ -15,7 +18,7 @@ import { ChatVisuals } from './ChatVisuals';
 import { shortUserName } from './user-name';
 import { chatTooltip, dateTooltip, shortDate } from './chat-date';
 import { ChatMarkdown } from './ChatMarkdown';
-import { openFastkoreBrowser, openFastkoreTarget, parseHostScreenshotCapability, parseHostScreenshotResult, parseHostTheme, webViewHost, type Theme } from './fastkore';
+import { androidChannel, hostRequestId, openFastkoreBrowser, openFastkoreTarget, parseHostScreenshotCapability, parseHostScreenshotResult, parseHostTheme, webViewHost, type Theme } from './fastkore';
 import { Settings as SettingsIcon } from 'lucide-react';
 import { Select, type SelectHandle } from './Select';
 import { ExecutionAccountsPanel } from './ExecutionAccountsPanel';
@@ -157,15 +160,15 @@ async function api<T>(url: string, { revalidate, ...init }: RequestInit & { reva
 }
 const post = <T,>(url: string, body: unknown = {}) => api<T>(url, { method: 'POST', body: JSON.stringify(body) });
 async function downloadChatFile(url: string, name: string) {
-  const contents = await api<Blob>(url, {}, 'blob');
-  const objectUrl = URL.createObjectURL(contents);
+  // Android's DownloadListener needs the authenticated HTTPS URL, not a renderer-local blob URL.
+  const objectUrl = browserSession && androidChannel() ? undefined : URL.createObjectURL(await api<Blob>(url, {}, 'blob'));
   const link = document.createElement('a');
-  link.href = objectUrl;
+  link.href = objectUrl ?? url;
   link.download = name;
   document.body.append(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  if (objectUrl) setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 async function copy(text: string) {
   if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return; }
@@ -205,7 +208,7 @@ function DraftImageThumb({ name, file, sourceUrl, preview, open }: {
   }, [file, sourceUrl, name, preview]);
   const src = preview ?? loaded;
   if (!src) return <FileText size={14} />;
-  return <button type="button" className="draft-screenshot-thumb" title="Просмотреть изображение"
+  return <button type="button" className="draft-screenshot-thumb" title={name}
     aria-label={'Просмотреть ' + name} onClick={() => open({ name, preview: src })}><img src={src} alt="" /></button>;
 }
 
@@ -219,8 +222,14 @@ async function uploadChatAttachment(projectId: string, file: File, chatId?: stri
 }
 
 function App() {
+  const phone = usePhoneLayout();
   const [embedded] = useState(() => new URLSearchParams(location.search).get('embedded') === 'fastkore');
-  const [interfaceScale, setInterfaceScale] = useState<InterfaceScale>(100);
+  const [desktopScale, setDesktopScale] = useState<InterfaceScale>(100);
+  const [phoneScale, setPhoneScale] = useState<InterfaceScale>(() => {
+    const saved = Number(localStorage.getItem('bridge-phone-scale'));
+    return interfaceScales.find(value => value === saved) ?? 100;
+  });
+  const interfaceScale = phone ? phoneScale : desktopScale;
   const [scalePendingEpoch, setScalePendingEpoch] = useState<number>();
   const savingScale = scalePendingEpoch === authEpoch;
   const [browserTheme, setBrowserTheme] = useState<Theme>(() => localStorage.getItem('bridge-theme') === 'light' ? 'light' : 'dark');
@@ -257,9 +266,10 @@ function App() {
   const projectPicker = useRef<SelectHandle>(null);
   const [projectRequested, setProjectRequested] = useState(false);
   useEffect(() => { setProjectRequested(false); }, [projectId, chatId, contextVersion]);
+  const [voicePreview, setVoicePreview] = useState<{ slot: string; text: string }>();
   const [drafts, setDrafts] = useState<Record<string, string>>({}), [files, setFiles] = useState<Record<string, DraftAttachment[]>>({});
   const [specialists, setSpecialists] = useState<Record<string, string | undefined>>({});
-  const [panel, setPanel] = useState<'settings' | 'project' | 'project-settings' | 'project-instructions' | 'search' | 'archive' | 'assistant-archive' | 'related' | 'rename-chat' | 'reset-chat' | 'share-chat' | 'chat-files' | null>(null);
+  const [panel, setPanel] = useState<'settings' | 'project' | 'project-settings' | 'project-instructions' | 'search' | 'archive' | 'assistant-archive' | 'related' | 'rename-chat' | 'reset-chat' | 'share-chat' | 'chat-files' | 'chat-actions' | null>(null);
   const [renameDraft, setRenameDraft] = useState<{ projectId: string; chatId: string; title: string; destinationId?: string }>();
   const [modelPreview, setModelPreview] = useState<{ name: string; url: string; format: PreviewModelFormat }>();
   const [screenshotPreview, setScreenshotPreview] = useState<ImagePreview>();
@@ -285,6 +295,12 @@ function App() {
   const [sourceTarget,setSourceTarget]=useState<{chatId:string;messageId:string}>();
   const sourceRequest=useRef(0);
   const openedSource=useRef('');
+  useEffect(() => {
+    if (!phone) {
+      setSidebarOpen(false);
+      setPanel(current => current === 'chat-actions' ? null : current);
+    }
+  }, [phone]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('bridge-sidebar-collapsed') === '1');
   const sidebarCollapseButton = useRef<HTMLButtonElement>(null), sidebarExpandButton = useRef<HTMLButtonElement>(null);
   const accountMenu = useRef<HTMLDetailsElement>(null);
@@ -312,6 +328,8 @@ function App() {
   const draftSlot = chatId || (isAssistant ? 'assistant:new' : relatedDraftKey);
   const selectedProject = isAssistant ? undefined : projects.find(p => p.id === projectId), draft = drafts[draftSlot] ?? '', attachments = files[draftSlot] ?? [];
   const withoutProject = !isAssistant && unassignedChats.some(item => item.id === chatId && item.projectId === projectId);
+  const dictating = voicePreview?.slot === draftSlot;
+  const withSpokenText = (text: string) => draft + (text && draft && !/\s$/.test(draft) ? ' ' : '') + text;
   const specialistKey = draftSlot || 'new:' + projectId;
   const specialistId = isAssistant ? undefined : specialists[specialistKey];
   const activeRuns = status?.activeRuns ?? (status?.activeRun ? [status.activeRun] : []);
@@ -472,7 +490,7 @@ function App() {
     if (attachments.length >= maxDraftAttachments) { setError(draftAttachmentLimit); return; }
     setError('');
     try {
-      const id = crypto.randomUUID();
+      const id = hostRequestId();
       const timer = setTimeout(() => {
         finishScreenshotRequest();
         setError('Fastkore не ответил на запрос скриншота.');
@@ -508,7 +526,7 @@ function App() {
       if (value?.authentication?.source === 'fastkore') {
         clearLogin();
         setErpFilter(undefined);
-        setInterfaceScale(value.interfaceScale ?? 100);
+        setDesktopScale(value.interfaceScale ?? 100);
         browserSession = true; csrfToken = value.authentication.csrfToken; sessionUserId = value.user.id;
         setErpAuth(value.authentication); setAuthSource('fastkore'); setUser(value.user); setSetupRequired(false); setLoggedIn(true);
       } else if (!embedded) setLoggedIn(!!accessKey);
@@ -525,14 +543,14 @@ function App() {
       const result = local ? await api<{ token: string; user: User }>('/api/local-login', { method: 'POST', headers: { 'X-Bridge-Local': '1' } }) : await post<{ token: string; user: User }>('/api/auth/login', { username: loginInput, password: passwordInput });
       saveToken(result.token); setAuthSource('local');
       const me = await api<{ user: User; setupRequired: boolean; interfaceScale: InterfaceScale }>('/api/auth/me');
-      setInterfaceScale(me.interfaceScale ?? 100); setUser(me.user); setSetupRequired(me.setupRequired); setLoggedIn(true); setPasswordInput('');
+      setDesktopScale(me.interfaceScale ?? 100); setUser(me.user); setSetupRequired(me.setupRequired); setLoggedIn(true); setPasswordInput('');
     });
   }
   useEffect(() => {
     if (!loggedIn || authSource === 'fastkore' || user) return;
     let alive = true;
     api<{ user: User; setupRequired: boolean; interfaceScale: InterfaceScale }>('/api/auth/me').then(me => {
-      if (alive) { setInterfaceScale(me.interfaceScale ?? 100); setUser(me.user); setSetupRequired(me.setupRequired); }
+      if (alive) { setDesktopScale(me.interfaceScale ?? 100); setUser(me.user); setSetupRequired(me.setupRequired); }
     }).catch(e => { if (alive) fail(e); });
     return () => { alive = false; };
   }, [loggedIn, authSource, user?.id]);
@@ -1178,6 +1196,7 @@ function App() {
     });
   }
   async function send(override?: string) {
+    if (dictating && override === undefined) return;
     const navigation = contextNavigation.current;
     const text = (override ?? draft).trim();
     if (!text || pending || sending.current || uploadingAttachments.current || screenshotRequest.current?.slot === draftSlot) return;
@@ -1275,13 +1294,18 @@ function App() {
   async function copyItem(text: string, label: string) { try { await copy(text); setCopied(label); setTimeout(() => setCopied(''), 1800); } catch (e) { fail(e); } }
   async function changeInterfaceScale(scale: InterfaceScale) {
     if (savingScale || scale === interfaceScale) return;
+    if (phone) {
+      localStorage.setItem('bridge-phone-scale', String(scale));
+      setPhoneScale(scale);
+      return;
+    }
     const epoch = authEpoch;
     setScalePendingEpoch(epoch);
-    setInterfaceScale(scale);
+    setDesktopScale(scale);
     try {
       await api('/api/me/preferences', { method: 'PATCH', body: JSON.stringify({ interfaceScale: scale }) });
     } catch (cause) {
-      if (epoch === authEpoch) { setInterfaceScale(interfaceScale); fail(cause); }
+      if (epoch === authEpoch) { setDesktopScale(desktopScale); fail(cause); }
     } finally {
       if (epoch === authEpoch) setScalePendingEpoch(undefined);
     }
@@ -1650,16 +1674,17 @@ function App() {
       {attachments.length > 0 && <div className="attachment-chips">{attachments.map(attachment => {
         const local = attachment.local, file = local?.file ?? attachment.previewFile;
         const isImage = !!local?.preview || Object.hasOwn(clipboardImageExtensions, file?.type ?? '') || /\.(?:png|jpe?g|webp|gif)$/i.test(attachment.name);
-        return <span key={attachment.id}>
+        return <span key={attachment.id} className={isImage ? 'draft-image-tile' : undefined} title={isImage ? attachment.name : undefined}>
           {isImage ? <DraftImageThumb name={attachment.name} file={file} preview={local?.preview} open={setScreenshotPreview}
             sourceUrl={!file && chatId ? chatApiBase(projectId, chatId) + '/files/' + encodeURIComponent(attachment.id) : undefined} /> : <FileText size={14} />}
-          {attachment.name}<button type="button" aria-label={'Убрать ' + attachment.name} disabled={!!local && pending}
+          {!isImage && attachment.name}<button type="button" className={isImage ? 'draft-image-remove' : undefined}
+            title={isImage ? 'Убрать изображение' : undefined} aria-label={'Убрать ' + attachment.name} disabled={!!local && pending}
             onClick={() => setFiles(old => ({ ...old, [draftSlot]: (old[draftSlot] ?? []).filter(item => item.id !== attachment.id) }))}><X size={13} /></button>
         </span>;
       })}</div>}
-      <ComposerInput key={specialistKey} input={input} draft={draft} suggestion={nextQuestion}
+      <ComposerInput key={specialistKey} input={input} draft={dictating ? withSpokenText(voicePreview.text) : draft} dictating={dictating} suggestion={dictating ? undefined : nextQuestion}
         placeholder={isAssistant ? (hasMessages ? 'Продолжить разговор с Финистом…' : 'Спросите Финиста о заказах, бухгалтерии, сотрудниках или регламентах…') : (hasMessages ? 'Продолжить разговор…' : 'Напишите сообщение…')}
-        editable={draftEditable} pickerEnabled={!isAssistant && draftEditable && !pending && (chatId ? canEdit : !!selectedProject)}
+        editable={draftEditable} pickerEnabled={!dictating && !isAssistant && draftEditable && !pending && (chatId ? canEdit : !!selectedProject)}
         agents={otherSpecialists} specialistId={specialistId}
         onDraft={text => setDrafts(old => ({ ...old, [draftSlot]: text }))}
         onSpecialist={id => setSpecialists(old => ({ ...old, [specialistKey]: id }))}
@@ -1678,7 +1703,7 @@ function App() {
           }
           void attachFiles(list.map((file, index) => new File([file], `Скриншот-${requestId()}-${index + 1}.${clipboardImageExtensions[file.type]}`, { type: file.type })));
         }}
-        onSend={() => void send()} controls={pickerButton => <div className="bridge-editor-controls">
+        multilineEnter={phone} onSend={() => void send()} controls={pickerButton => <div className="bridge-editor-controls">
         <input type="file" multiple ref={fileInput} onChange={e => {
           const list = Array.from(e.currentTarget.files ?? []);
           e.currentTarget.value = '';
@@ -1691,13 +1716,13 @@ function App() {
           {screenshotSlot === draftSlot ? <LoaderCircle size={18} className="spin" aria-hidden="true" /> : <Camera size={18} aria-hidden="true" />}
         </button>}
         {pickerButton}
-        <ChatAccessPopover writable={writeMode}>{renderChatAccess()}</ChatAccessPopover>
+        <ChatAccessPopover writable={writeMode} compact={phone}>{renderChatAccess()}</ChatAccessPopover>
         <div className="composer-actions">
           <ModelPicker key={status?.cli?.accountId} request={api} unavailableReason={codexNotice} revision={status?.codexLimitsRevision}
             model={chatModel} options={chatModels} effort={chatModel.startsWith('glm') && chatReasoning === 'medium' ? 'high' : chatReasoning}
             levels={chatReasoningOptions} disabled={!canEdit || !canEditChatDetails || chatBusy || pending || modelsLoading}
             onModel={model => void changeModel(model)} onEffort={value => { const variant = chatChoices.variants.get(value); if (variant) void changeModel(variant); else void changeReasoning(value); }} />
-          {canDictate && <VoiceDictation key={JSON.stringify([user.id, projectId, chatId, messageAgent?.id])} canSend={canSend && !pending}
+          {canDictate && <VoiceDictation key={JSON.stringify([user.id, projectId, draftSlot, messageAgent?.id])} canSend={canSend && !pending}
             transcribe={async (wav, signal) => {
               const data = new FormData();
               data.append('file', wav, 'dictation.wav');
@@ -1705,33 +1730,78 @@ function App() {
               if (projectId) query.set('projectId', projectId);
               if (chatId) query.set('chatId', chatId);
               return (await api<{ text: string }>('/api/dictation?' + query, { method: 'POST', body: data, signal })).text;
-            }} onText={(text, shouldSend) => {
-              const previous = input.current?.value ?? draft;
-              const content = previous + (previous && !/\s$/.test(previous) ? ' ' : '') + text;
+            }} onPreview={text => setVoicePreview(old => text === null
+              ? (old?.slot === draftSlot ? undefined : old) : { slot: draftSlot, text })}
+            onText={(text, shouldSend) => {
+              const content = withSpokenText(text);
               setDrafts(old => ({ ...old, [draftSlot]: content }));
               if (shouldSend) void send(content);
               if (!shouldSend) requestAnimationFrame(() => input.current?.focus());
             }} onError={fail} />}
           <button className="bridge-send" aria-label={chatBusy ? 'Добавить в очередь' : 'Отправить вопрос'}
-            title={canPromptForProject ? 'Выбрать проект · Enter' : codexNotice || (chatBusy ? 'В очередь · Enter' : 'Отправить · Enter')}
-            onClick={() => void send()} disabled={(!canSend && !canPromptForProject) || !draft.trim() || pending || screenshotSlot === draftSlot}><ArrowUp size={18} /></button>
+            title={codexNotice || (canPromptForProject ? 'Выбрать проект' : chatBusy ? 'В очередь' : 'Отправить') + (phone ? '' : ' · Enter')}
+            onClick={() => void send()} disabled={dictating || (!canSend && !canPromptForProject) || !draft.trim() || pending || screenshotSlot === draftSlot}><ArrowUp size={18} /></button>
         </div>
       </div>} />
     </div>
     {!chatId && !isAssistant && canCreate && <button className="empty-new-chat" onClick={() => void newChat()}><SquarePen size={15} />Создать чат</button>}
   </div>;
 
-  return <div className="workspace-shell" data-theme={theme} data-fastkore={inFastkore ? '' : undefined}
-    style={{ '--interface-scale': interfaceScale / 100 } as React.CSSProperties}
-    onMouseDownCapture={rememberComposerFocus} onClick={restoreComposerFocus}>
-    {sidebarOpen && <button className="workspace-scrim" aria-label="Закрыть навигацию" onClick={() => setSidebarOpen(false)} />}
-    <aside id="workspace-sidebar" className={'workspace-sidebar' + (sidebarOpen ? ' is-open' : '') + (sidebarCollapsed ? ' is-collapsed' : '')} aria-label="Боковая панель">
-      <div className="workspace-brand"><span className="workspace-mark"><Terminal size={16} /></span><b>Agentic Platform</b>
+  const renameAction = chat && canEditChatDetails && <button type="button" className="workspace-icon chat-rename-button"
+    aria-label="Переименовать чат" title="Переименовать чат" disabled={pending} onClick={() => {
+      setError('');
+      setRenameDraft({ projectId, chatId: chat.id, title: chat.title });
+      setPanel('rename-chat');
+    }}><Pencil size={15} /></button>;
+  const toolbar = <>
+    {chat && !isAssistant && <div className="chat-access" title={dateTooltip(chat.updatedAt, chat.ownerName)}>
+      {phone && <span className="phone-action-caption">Видимость чата</span>}
+      {canEditChatDetails && !withoutProject ? <Select label="Видимость чата" value={chat.visibility ?? 'private'} disabled={pending || chatBusy}
+        onChange={visibility => {
+          if (visibility === 'project' && chat.visibility !== 'project') { setError(''); setPanel('share-chat'); }
+          else if (visibility === 'private') void changeVisibility('private');
+        }}
+        options={[{ value: 'private', label: 'Личный' }, { value: 'project', label: 'Общий' }]} />
+        : <span><LockKeyhole size={13} />{chat.visibility === 'project' ? 'Общий' : 'Личный'}</span>}
+    </div>}
+    {chat && isAdmin && !isAssistant && !matchesErpChat && !chat.archivedAt && <button type="button" className="workspace-icon chat-archive-button" aria-label="Перенести чат в архив" title="Перенести чат в архив"
+      disabled={pending || chatBusy} onClick={() => void archiveChat()}><Archive size={17} /></button>}
+    {chat && !isAssistant && <button type="button" className="workspace-icon" title="Файлы чата" aria-label="Файлы чата"
+      onClick={() => setPanel('chat-files')}><Folder size={18} /></button>}
+    {isAssistant && <div className="related-chat-actions">
+      <button type="button" className="workspace-icon" title="Закрытые чаты Финиста" aria-label="Закрытые чаты Финиста"
+        disabled={pending} onClick={() => { setError(''); setPanel('assistant-archive'); }}><History size={18} /></button>
+      {chat && <button type="button" className="workspace-icon" aria-label="Новая тема с Финистом" title="Новая тема с Финистом"
+        disabled={pending} onClick={startAssistantTopic}><SquarePen size={17} /></button>}
+      {chat && !chat.archivedAt && <button type="button" className="workspace-icon chat-archive-button" aria-label="Перенести чат в архив" title="Перенести чат в архив"
+        disabled={pending || chatBusy} onClick={() => void archiveChat()}><Archive size={17} /></button>}
+      {chat && <button type="button" className="workspace-icon" title="Файлы чата" aria-label="Файлы чата"
+        onClick={() => setPanel('chat-files')}><Folder size={18} /></button>}
+    </div>}
+    {erpChatKey && !isAssistant && <div className="related-chat-actions">
+      <button type="button" className="workspace-icon" title="Связанные чаты" aria-label="Связанные чаты" onClick={() => { setError(''); setPanel('related'); }}><History size={18} /></button>
+      {canReset && <button type="button" className="workspace-icon" title="Очистить чат" aria-label="Очистить чат"
+        disabled={pending || chatBusy} onClick={() => { setError(''); setPanel('reset-chat'); }}><Eraser size={17} /></button>}
+      {!sharedContextHistory && <button type="button" className="workspace-icon" title="Создать новый чат по этому контексту" aria-label="Создать новый чат по этому контексту"
+        disabled={pending || relatedLoading || !projectChatAvailable || (!projectId && !canCreateProject)} onClick={() => void newChat(projectId, true)}><SquarePen size={17} /></button>}
+    </div>}
+    {phone && <span className="phone-scale-label">Масштаб интерфейса</span>}
+    <Select className="workspace-scale" label="Масштаб интерфейса" title="Масштаб интерфейса"
+      value={String(interfaceScale)} disabled={savingScale} onChange={value => void changeInterfaceScale(Number(value) as InterfaceScale)}
+      options={interfaceScales.map(scale => ({ value: String(scale), label: scale + '%' }))} />
+    {inFastkore && <button type="button" className="workspace-icon" aria-label="Обновить панель"
+      title="Обновить панель (F5)" aria-keyshortcuts="F5 Control+F5" disabled={refreshDisabled} onClick={refreshPanel}>
+      <RefreshCw size={16} aria-hidden="true" />
+    </button>}
+    {themeButton}
+  </>;
+  const sidebar = (!phone || sidebarOpen) && <aside id="workspace-sidebar" className={'workspace-sidebar' + (sidebarOpen ? ' is-open' : '') + (sidebarCollapsed ? ' is-collapsed' : '')} aria-label="Боковая панель">
+      {!phone && <div className="workspace-brand"><span className="workspace-mark"><Terminal size={16} /></span><b>Agentic Platform</b>
         <button ref={sidebarCollapseButton} type="button" className="workspace-icon workspace-sidebar-toggle workspace-sidebar-collapse"
           aria-label="Свернуть боковую панель" title="Свернуть боковую панель" aria-controls="workspace-sidebar" aria-expanded="true"
           onClick={() => changeSidebarCollapsed(true)}><PanelLeftClose size={18} /></button>
         <button type="button" className="workspace-icon workspace-mobile-close" aria-label="Закрыть боковую панель" onClick={() => setSidebarOpen(false)}><X size={18} /></button>
-      </div>
+      </div>}
       {assistantAvailable && (() => {
         const pinnedAssistant = assistantChats.filter(item => item.pinned);
         const recentAssistant = assistantChats.filter(item => !item.pinned);
@@ -1899,7 +1969,16 @@ function App() {
         </button>}
       </div>
       <SidebarResizeHandle />
-    </aside>
+    </aside>;
+  return <div className="workspace-shell" data-phone={phone ? '' : undefined} data-theme={theme} data-fastkore={inFastkore ? '' : undefined}
+    style={{ '--interface-scale': interfaceScale / 100 } as React.CSSProperties}
+    onMouseDownCapture={rememberComposerFocus} onClick={restoreComposerFocus}>
+    {phone ? sidebarOpen && <WorkspaceDialog title="Проекты и чаты" className="phone-navigation" close={() => setSidebarOpen(false)}>
+      {sidebar}
+    </WorkspaceDialog> : <>
+      {sidebarOpen && <button className="workspace-scrim" aria-label="Закрыть навигацию" onClick={() => setSidebarOpen(false)} />}
+      {sidebar}
+    </>}
     <ChatFileDrop enabled={canPickFiles && !panel} onFiles={list => void attachFiles(list)} onError={setError}>
       <header className="workspace-top">
         {sidebarCollapsed && <button ref={sidebarExpandButton} type="button" className="workspace-icon workspace-sidebar-toggle"
@@ -1907,57 +1986,14 @@ function App() {
           onClick={() => changeSidebarCollapsed(false)}><PanelLeftOpen size={18} /></button>}
         <button type="button" className="workspace-icon workspace-mobile-toggle" onClick={() => setSidebarOpen(true)}
           aria-label="Открыть проекты" aria-controls="workspace-sidebar" aria-expanded={sidebarOpen}><Menu size={20} /></button>
-        {chat && <>
-          <div className="workspace-chat-title">
-            {isAssistant ? <img src={assistantIconSrc} alt={assistantName} className="fastis-avatar-header" />
-              : <Folder size={17} aria-label={withoutProject ? unassignedChatsLabel : selectedProject?.name} />}
-            <h1 title={chatTooltip(chat)}>{chat.title}</h1>
-            {canEditChatDetails && <button type="button" className="workspace-icon chat-rename-button"
-              aria-label="Переименовать чат" title="Переименовать чат" disabled={pending} onClick={() => {
-                setError('');
-                setRenameDraft({ projectId, chatId: chat.id, title: chat.title });
-                setPanel('rename-chat');
-              }}><Pencil size={15} /></button>}
-          </div>
-          {!isAssistant && <div className="chat-access" title={dateTooltip(chat.updatedAt, chat.ownerName)}>
-            {canEditChatDetails && !withoutProject ? <Select label="Видимость чата" value={chat.visibility ?? 'private'} disabled={pending || chatBusy}
-              onChange={visibility => {
-                if (visibility === 'project' && chat.visibility !== 'project') { setError(''); setPanel('share-chat'); }
-                else if (visibility === 'private') void changeVisibility('private');
-              }}
-              options={[{ value: 'private', label: 'Личный' }, { value: 'project', label: 'Общий' }]} />
-              : <span><LockKeyhole size={13} />{chat.visibility === 'project' ? 'Общий' : 'Личный'}</span>}
-          </div>}
-          {isAdmin && !isAssistant && !matchesErpChat && !chat.archivedAt && <button type="button" className="workspace-icon chat-archive-button" aria-label="Перенести чат в архив" title="Перенести чат в архив"
-            disabled={pending || chatBusy} onClick={() => void archiveChat()}><Archive size={17} /></button>}
-        </>}
-        {chat && !isAssistant && <button type="button" className="workspace-icon" title="Файлы чата" aria-label="Файлы чата"
-          onClick={() => setPanel('chat-files')}><Folder size={18} /></button>}
-        {isAssistant && <div className="related-chat-actions">
-          <button type="button" className="workspace-icon" title="Закрытые чаты Финиста" aria-label="Закрытые чаты Финиста"
-            disabled={pending} onClick={() => { setError(''); setPanel('assistant-archive'); }}><History size={18} /></button>
-          {chat && <button type="button" className="workspace-icon" aria-label="Новая тема с Финистом" title="Новая тема с Финистом"
-            disabled={pending} onClick={startAssistantTopic}><SquarePen size={17} /></button>}
-          {chat && !chat.archivedAt && <button type="button" className="workspace-icon chat-archive-button" aria-label="Перенести чат в архив" title="Перенести чат в архив"
-            disabled={pending || chatBusy} onClick={() => void archiveChat()}><Archive size={17} /></button>}
-          {chat && <button type="button" className="workspace-icon" title="Файлы чата" aria-label="Файлы чата"
-            onClick={() => setPanel('chat-files')}><Folder size={18} /></button>}
+        {(chat || phone) && <div className="workspace-chat-title">
+          {isAssistant ? <img src={assistantIconSrc} alt={assistantName} className="fastis-avatar-header" />
+            : <Folder size={17} aria-label={withoutProject ? unassignedChatsLabel : selectedProject?.name} />}
+          <h1 title={chat ? chatTooltip(chat) : undefined}>{chat?.title || (isAssistant ? assistantName : selectedProject?.name || 'Проекты')}</h1>
+          {!phone && renameAction}
         </div>}
-        {erpChatKey && !isAssistant && <div className="related-chat-actions">
-          <button type="button" className="workspace-icon" title="Связанные чаты" aria-label="Связанные чаты" onClick={() => { setError(''); setPanel('related'); }}><History size={18} /></button>
-          {canReset && <button type="button" className="workspace-icon" title="Очистить чат" aria-label="Очистить чат"
-            disabled={pending || chatBusy} onClick={() => { setError(''); setPanel('reset-chat'); }}><Eraser size={17} /></button>}
-          {!sharedContextHistory && <button type="button" className="workspace-icon" title="Создать новый чат по этому контексту" aria-label="Создать новый чат по этому контексту"
-            disabled={pending || relatedLoading || !projectChatAvailable || (!projectId && !canCreateProject)} onClick={() => void newChat(projectId, true)}><SquarePen size={17} /></button>}
-        </div>}
-        <Select className="workspace-scale" label="Масштаб интерфейса" title="Масштаб интерфейса"
-          value={String(interfaceScale)} disabled={savingScale} onChange={value => void changeInterfaceScale(Number(value) as InterfaceScale)}
-          options={interfaceScales.map(scale => ({ value: String(scale), label: scale + '%' }))} />
-        {inFastkore && <button type="button" className="workspace-icon" aria-label="Обновить панель"
-          title="Обновить панель (F5)" aria-keyshortcuts="F5 Control+F5" disabled={refreshDisabled} onClick={refreshPanel}>
-          <RefreshCw size={16} aria-hidden="true" />
-        </button>}
-        {themeButton}
+        {phone ? <button type="button" className="workspace-icon phone-actions-trigger" aria-label="Действия чата"
+          aria-haspopup="dialog" onClick={() => setPanel('chat-actions')}><EllipsisVertical size={20} /></button> : toolbar}
       </header>
       {!embedded && chat?.erpContext && <div className="workspace-context">{chat.erpContext.entityType} / {chat.erpContext.entityId}</div>}
       {error && error !== sharedChatWaitMessage && !panel && <div className="workspace-error" role="alert"><span>{error}</span><button className="workspace-icon" onClick={() => setError('')} aria-label="Закрыть ошибку"><X size={17} /></button></div>}
@@ -1980,6 +2016,16 @@ function App() {
         {composer}
       </div>}
     </ChatFileDrop>
+    {phone && panel === 'chat-actions' && <WorkspaceDialog title="Действия чата" className="phone-chat-actions" close={closePanel}>
+      <div className="phone-toolbar" onClick={event => {
+        if ((event.target as Element).closest('button:not([role="combobox"])')) {
+          setPanel(current => current === 'chat-actions' ? null : current);
+        }
+      }}>
+        {renameAction}
+        {toolbar}
+      </div>
+    </WorkspaceDialog>}
     {panel === 'chat-files' && chat && <ChatFilesDialog projectId={projectId} chatId={chat.id} request={api} close={closePanel}
       canAttach={!!canAttachToDraft && attachments.length < maxDraftAttachments} busy={chatBusy} download={downloadChatFile}
       attach={file => setFiles(old => ({ ...old, [draftSlot]: [...(old[draftSlot] ?? []).filter(item => item.id !== file.id), file] }))}
@@ -2123,7 +2169,7 @@ function App() {
               onClick={() => chooseSettingsSection(section)}><Icon size={16} aria-hidden="true" />{label}</button>;
           })}
         </nav>
-        <Select className="settings-section-picker" label="Раздел настроек" value={settingsSection}
+        <Select className={phone ? 'settings-select settings-section-picker' : 'settings-section-picker'} label="Раздел настроек" value={settingsSection}
           onChange={value => chooseSettingsSection(value as SettingsSection)}
           options={visibleSettingsSections.map(id => ({ value: id, label: settingsSections[id].label }))} />
         <section key={settingsSection} className={'panel-body settings-content' + (!inFastkore && settingsSection === 'employeeInstructions' ? ' settings-employee-instructions' : '') + (settingsSection === 'server' ? ' settings-server' : instructionSettings ? ' settings-personal' : '')}

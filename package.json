@@ -19,6 +19,7 @@
     "@fastify/multipart": "10.1.8",
     "@fastify/static": "10.1.10",
     "@napi-rs/canvas": "1.1.0",
+    "core-js": "3.51.0",
     "csv-parse": "7.0.3",
     "fastify": "5.12.8",
     "fflate": "0.8.3",

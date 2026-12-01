@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEven
 import { createPortal } from 'react-dom';
 import { AtSign, Bot, Check, X } from 'lucide-react';
 import type { AgentSummary } from '../shared/types';
-import { interfaceScale } from './interface-scale';
+import { interfaceScale, visibleBottom } from './interface-scale';
 
 interface Mention { start: number; end: number; query: string }
 
@@ -23,12 +23,14 @@ function mentionAt(text: string, caret: number): Mention | null {
 }
 
 export function ComposerInput({ input, draft, placeholder, suggestion, editable, pickerEnabled, agents, specialistId,
-  onDraft, onSpecialist, onSend, onPaste, controls }: {
+  onDraft, onSpecialist, onSend, onPaste, controls, multilineEnter, dictating }: {
   input: RefObject<HTMLTextAreaElement | null>;
   draft: string;
   placeholder: string;
   suggestion?: string;
   editable: boolean;
+  multilineEnter?: boolean;
+  dictating?: boolean;
   pickerEnabled: boolean;
   agents: AgentSummary[];
   specialistId?: string;
@@ -54,8 +56,11 @@ export function ComposerInput({ input, draft, placeholder, suggestion, editable,
   const specialist = agents.find(agent => agent.id === specialistId);
 
   useLayoutEffect(() => {
-    if (input.current) resizeComposer(input.current);
-  }, [draft, input, hint]);
+    if (input.current) {
+      resizeComposer(input.current);
+      if (dictating) input.current.scrollTop = input.current.scrollHeight;
+    }
+  }, [draft, input, hint, dictating]);
 
   useLayoutEffect(() => {
     const textarea = input.current;
@@ -87,7 +92,7 @@ export function ComposerInput({ input, draft, placeholder, suggestion, editable,
       const scale = interfaceScale(field);
       const viewportWidth = innerWidth / scale, viewportHeight = innerHeight / scale;
       const width = Math.min(340, rect.width / scale, viewportWidth - 16);
-      const above = rect.top / scale - 14, below = viewportHeight - rect.bottom / scale - 14;
+      const above = rect.top / scale - 14, below = (visibleBottom(field) - rect.bottom) / scale - 14;
       const opensUp = above >= 220 || above >= below;
       setPlacement({
         width, left: Math.max(8, Math.min(rect.left / scale, viewportWidth - width - 8)),
@@ -97,8 +102,13 @@ export function ComposerInput({ input, draft, placeholder, suggestion, editable,
     }
     measure();
     window.addEventListener('resize', measure);
+    window.visualViewport?.addEventListener('resize', measure);
     document.addEventListener('scroll', measure, true);
-    return () => { window.removeEventListener('resize', measure); document.removeEventListener('scroll', measure, true); };
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.visualViewport?.removeEventListener('resize', measure);
+      document.removeEventListener('scroll', measure, true);
+    };
   }, [draft, expanded, input]);
 
   useEffect(() => {
@@ -136,7 +146,7 @@ export function ComposerInput({ input, draft, placeholder, suggestion, editable,
   }
 
   function handleKeys(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.nativeEvent.isComposing) return;
+    if (dictating || event.nativeEvent.isComposing) return;
     if (hint && event.key === 'Escape') { setDismissed(hint); return; }
     if (hint && event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
@@ -164,7 +174,7 @@ export function ComposerInput({ input, draft, placeholder, suggestion, editable,
       }
       if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Tab'].includes(event.key)) setMention(null);
     }
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && !event.shiftKey && (!multilineEnter || event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       if (!event.repeat) onSend();
     }
@@ -179,7 +189,7 @@ export function ComposerInput({ input, draft, placeholder, suggestion, editable,
       <button type="button" className="workspace-icon" aria-label="Убрать агента" title="Убрать агента"
         disabled={!editable} onClick={() => { onSpecialist(); input.current?.focus(); }}><X size={14} /></button>
     </div>}
-    <textarea ref={input} rows={2} value={draft} placeholder={hint ? hint + '  ⇥ Tab' : placeholder} aria-description={hint ? 'Нажмите Tab, чтобы принять подсказку, или Escape, чтобы скрыть.' : undefined} disabled={!editable} aria-label="Сообщение Codex"
+    <textarea ref={input} rows={2} value={draft} enterKeyHint={multilineEnter ? 'enter' : undefined} placeholder={hint ? hint + '  ⇥ Tab' : placeholder} aria-description={hint ? 'Нажмите Tab, чтобы принять подсказку, или Escape, чтобы скрыть.' : undefined} readOnly={dictating} disabled={!editable} aria-label="Сообщение Codex"
       aria-autocomplete="list" aria-controls={expanded ? listId : undefined}
       aria-activedescendant={activeIndex >= 0 ? listId + '-' + activeIndex : undefined}
       onChange={event => {
@@ -188,7 +198,7 @@ export function ComposerInput({ input, draft, placeholder, suggestion, editable,
         setMention(pickerEnabled ? mentionAt(value, selectionStart) : null);
         setActive(0);
       }}
-      onClick={() => setMention(null)} onBlur={() => setMention(null)} onKeyDown={handleKeys} onPaste={onPaste} />
+      onClick={() => setMention(null)} onBlur={() => setMention(null)} onKeyDown={handleKeys} onPaste={dictating ? undefined : onPaste} />
     {controls(agents.length ? <button type="button" className="workspace-icon composer-mention-button"
       aria-label="Выбрать консультанта для вопроса" title="Выбрать консультанта для вопроса · @" aria-expanded={expanded}
       aria-controls={expanded ? listId : undefined} disabled={!pickerEnabled || !agents.length}

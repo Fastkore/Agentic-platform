@@ -5,6 +5,7 @@ import { mkdtemp, readFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { createSecureServer } from 'node:http2';
 import { tmpdir } from 'node:os';
+import { runInNewContext } from 'node:vm';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../server/app.js';
@@ -12,7 +13,7 @@ import { audience, csrfFor, FastkoreSso, pairErpHttps, validateTicketHttps, type
 import { BridgeError, Store, redact } from '../server/store.js';
 import { FastkoreCli } from '../server/fastkore-cli.js';
 import { Workspace } from '../server/workspace.js';
-import { parseHostScreenshotCapability, parseHostScreenshotResult, parseHostTheme } from '../client/fastkore.js';
+import { androidWebViewHost, openFastkoreTarget, parseHostScreenshotCapability, parseHostScreenshotResult, parseHostTheme } from '../client/fastkore.js';
 import type { FastkoreKeyIssue } from '../shared/types.js';
 import { seedLegacyInstallation } from './erp-browser.js';
 import { testCertificate } from './test-certificate.js';
@@ -24,6 +25,7 @@ const headers = { host: 'agents.example.test', 'x-forwarded-proto': 'https' };
 const password = 'test-password-for-fastkore';
 const installations = '/api/admin/fastkore/installations';
 const exchangePath = '/auth/fastkore/exchange';
+
 const formType = { 'content-type': 'application/x-www-form-urlencoded' };
 const random = () => randomBytes(32).toString('base64url');
 type Start = { cookie: string; challenge: string };
@@ -113,6 +115,28 @@ async function fixture(pairingClient?: PairingClient, setupMode: 'manual' | 'pai
     get calls() { return calls; }, setValidator: (fn: TicketValidator) => { validate = fn; } };
 }
 
+test('Android navigation accepts only a matching v1 reply and removes its listener', async () => {
+  const listeners = new Set<(event: { data: unknown }) => void>();
+  let wire = '';
+  const host = androidWebViewHost({
+    postMessage: value => { wire = value; },
+    addEventListener: (_type, listener) => { listeners.add(listener); },
+    removeEventListener: (_type, listener) => { listeners.delete(listener); },
+  });
+  const installationId = randomUUID(), tileId = randomUUID();
+  const result = openFastkoreTarget(host, { installationId, tileId }, new AbortController().signal);
+  const message = JSON.parse(wire);
+  assert.deepEqual(message, { type: 'fastkore.open_tile', version: 1, installation_id: installationId,
+    tile_id: tileId, request_id: message.request_id });
+  const reply = (data: string) => { for (const listener of listeners) listener({ data }); };
+  reply('invalid JSON');
+  const payload = { type: 'fastkore.navigation_result', version: 1, request_id: randomUUID(), ok: true };
+  reply(JSON.stringify(payload));
+  reply(JSON.stringify({ ...payload, request_id: message.request_id, ok: false, error: 'wrong_installation' }));
+  assert.match((await result)!, /установке Fastkore/);
+  assert.equal(listeners.size, 0);
+});
+
 test('file writing is controlled by ERP roles even with legacy server and agent write settings disabled', async t => {
   const f = await fixture();
   try {
@@ -200,7 +224,18 @@ test('1.1 provisions a cookie-only identity with no automatic platform rights', 
       assert.ok(!binary.includes(Buffer.from(secret)));
       assert.ok(!JSON.stringify(f.store.state).includes(secret));
     }
-    assert.match((await f.req('GET', '/auth/fastkore/challenge.js')).body, /postMessage.+fastkore\.sso\.challenge/);
+    const script = (await f.req('GET', '/auth/fastkore/challenge.js')).body;
+    for (const android of [true, false]) {
+      let payload: unknown;
+      const channel = { postMessage(value: unknown) { payload = value; } };
+      const window = android ? { FastkoreAndroid: channel } : { chrome: { webview: channel } };
+      let removed = false;
+      runInNewContext(script, { window, document: { querySelector: () => ({ content: 'one-use', remove() { removed = true; } }) } });
+      assert.equal(removed, true);
+      assert.equal(typeof payload, android ? 'string' : 'object');
+      assert.deepEqual(JSON.parse(android ? payload as string : JSON.stringify(payload)),
+        { type: 'fastkore.sso.challenge', version: 1, login_challenge: 'one-use' });
+    }
   } finally { await f.app.close(); }
 });
 

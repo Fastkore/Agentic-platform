@@ -554,7 +554,7 @@
 @media (max-width: 420px) { .chat-model-popover { width: min(306px, calc(100vw - 104px)); } }
 @media (max-width: 720px) { .bridge-editor-controls { flex-wrap: wrap; } }
 .composer-actions .dictation-button { flex: 0 0 auto; }
-.bridge-editor:has(.dictation-strip) > :is(textarea, .attachment-chips, .composer-specialist),
+.bridge-editor:has(.dictation-strip) > :is(.attachment-chips, .composer-specialist),
 .bridge-editor-controls:has(.dictation-strip) > :not(.composer-actions),
 .composer-actions:has(.dictation-strip) > :not(.dictation-strip) { display: none; }
 .bridge-editor-controls:has(.dictation-strip) { padding: 5px; }
@@ -587,8 +587,21 @@
 .empty-new-chat { position: absolute; top: calc(100% + 14px); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 7px; white-space: nowrap; border: 1px solid var(--control-border); border-radius: 8px; padding: 7px 11px; }
 .empty-new-chat:hover { background: var(--hover); }
 .workspace-shell .attachment-chips > span { background: var(--nav-raised); color: var(--text); border-color: var(--border); }
-.draft-screenshot-thumb { display: block; flex: none; border-radius: 4px; overflow: hidden; }
-.draft-screenshot-thumb img { display: block; width: 46px; height: 34px; object-fit: contain; }
+.attachment-chips > .draft-image-tile {
+  position: relative; display: grid; place-items: center; flex: none;
+  width: min(104px, 12vh); aspect-ratio: 1; align-self: flex-start;
+  padding: 0; border: 1px solid var(--border); border-radius: 9px;
+}
+.draft-screenshot-thumb, .draft-screenshot-thumb img { display: block; width: 100%; height: 100%; }
+.draft-screenshot-thumb { position: absolute; inset: 0; padding: 0; }
+.draft-screenshot-thumb img { object-fit: cover; }
+.draft-screenshot-thumb:focus-visible { outline-offset: -3px; }
+.draft-image-remove {
+  position: absolute; top: 3px; right: 3px; display: grid; place-items: center;
+  width: 24px; height: 24px; padding: 0; border: 1px solid var(--border); border-radius: 50%;
+  background: var(--nav-raised); color: var(--text);
+}
+.draft-image-remove:hover { color: var(--accent-strong); }
 .workspace-dialog.draft-screenshot-dialog { width: min(960px, calc(100vw - 24px)); }
 .draft-screenshot-dialog > img { display: block; max-width: 100%; max-height: 75dvh; margin-inline: auto; object-fit: contain; }
 

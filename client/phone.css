@@ -1,0 +1,138 @@
+/* The same workspace, dialogs and permissions serve the browser and the APK. */
+.workspace-shell[data-phone] {
+  --workspace-viewport-height: calc(var(--phone-height, 100vh) / var(--interface-scale, 1));
+  --chat-font-size: 15px;
+  --chat-control-font-size: 14px;
+  --chat-caption-font-size: 12px;
+  font-size: 14px;
+}
+[data-phone] .workspace-main { margin: 0; border-radius: 0; --lane-gutter: 12px; }
+[data-phone] .workspace-top {
+  flex: 0 0 auto; min-height: 52px; gap: 8px; border-bottom: 1px solid var(--border);
+  padding: env(safe-area-inset-top) max(6px, env(safe-area-inset-right)) 0 max(6px, env(safe-area-inset-left));
+}
+[data-phone] .workspace-top .workspace-icon { width: 44px; height: 44px; }
+[data-phone] .workspace-mobile-toggle { display: inline-grid; }
+[data-phone] .workspace-sidebar-toggle, [data-phone] .workspace-sidebar-resize { display: none; }
+[data-phone] .workspace-chat-title { flex: 1; }
+[data-phone] .workspace-chat-title h1 { font-size: 16px; }
+[data-phone] .phone-actions-trigger { margin-left: auto; }
+
+[data-phone] .workspace-welcome {
+  width: calc(100% - 2 * var(--lane-gutter)); padding: 8px 0 max(8px, env(safe-area-inset-bottom));
+  justify-content: flex-start; overflow-y: auto;
+}
+[data-phone] .workspace-welcome > h2, [data-phone] .fastis-welcome-header {
+  flex: none; margin: auto 0; padding: 20px 12px;
+}
+[data-phone] .fastis-welcome-header { gap: 8px; align-self: center; max-width: 320px; }
+[data-phone] .fastis-welcome-header h2 { margin: 0; }
+[data-phone] .workspace-welcome .bridge-composer { flex: none; }
+[data-phone] .conversation-footer {
+  max-height: 66%; overflow-y: auto; padding: 5px 0 max(8px, env(safe-area-inset-bottom));
+}
+[data-phone] .conversation-history { padding-top: 20px; }
+[data-phone] .question-bubble { max-width: 90%; }
+[data-phone] .conversation-message { margin-bottom: 20px; }
+[data-phone] .composer-project { gap: 3px 8px; padding: 4px 8px; }
+[data-phone] .composer-project-picker, [data-phone] .composer-project .workspace-select { max-width: 100%; }
+[data-phone] .bridge-editor textarea { font-size: 16px; min-height: 52px; max-height: 20vh; }
+[data-phone] .bridge-editor-controls { display: flex; flex-wrap: wrap; gap: 0; padding: 2px 6px 6px; }
+[data-phone] .composer-actions { gap: 0; max-width: 100%; }
+[data-phone] .bridge-editor-controls .workspace-icon, [data-phone] .composer-actions .dictation-button,
+[data-phone] .bridge-send, [data-phone] .composer-access-trigger { width: 40px; height: 40px; }
+[data-phone] .composer-actions .chat-model-trigger { min-height: 40px; }
+[data-phone] .composer-access-trigger { width: auto; padding: 0 6px; justify-content: center; }
+[data-phone] .composer-access-popover, [data-phone] .chat-model-popover, [data-phone] .limits-popover {
+  position: fixed; left: 10px; right: 10px; bottom: calc(62px + env(safe-area-inset-bottom) + var(--phone-keyboard-inset, 0px) / var(--interface-scale, 1));
+  width: auto; max-width: 400px; margin: 0 auto; max-height: calc(var(--workspace-viewport-height) * .6); overflow-y: auto;
+}
+[data-phone] .attachment-chips { max-height: 15vh; overflow-y: auto; }
+[data-phone] .attachment-chips > span { max-width: 100%; overflow-wrap: anywhere; }
+[data-phone] .workspace-select-menu [role="option"] { min-height: 44px; }
+
+.workspace-shell[data-phone] .phone-navigation {
+  inset: 0 auto 0 0; width: min(390px, calc(var(--workspace-viewport-width) - 24px));
+  height: var(--workspace-viewport-height); max-height: var(--workspace-viewport-height); margin: 0;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border: 0; border-right: 1px solid var(--border); border-radius: 0; background: var(--nav); overflow: hidden;
+}
+.phone-navigation[open] { display: flex; flex-direction: column; }
+.phone-navigation > header { flex: none; padding: 6px 10px 6px 18px; border-bottom: 1px solid var(--border); background: var(--nav); }
+.phone-navigation .workspace-sidebar {
+  position: static; display: flex; flex: 1; width: 100%; border: 0; transform: none; visibility: visible;
+  overflow: auto; overscroll-behavior: contain;
+}
+.phone-navigation .project-tree { flex: 1 0 120px; }
+.phone-navigation .workspace-row, .phone-navigation .workspace-icon, .phone-navigation .project-actions summary {
+  min-height: 44px;
+}
+.phone-navigation .workspace-icon { min-width: 40px; }
+.phone-navigation .chat-row-actions { width: auto; opacity: 1; pointer-events: auto; }
+.phone-navigation .chat-row-actions > button { transform: none; }
+.phone-navigation .chat-row-container .chat-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 5px;
+  padding-right: 88px; align-content: center;
+}
+.phone-navigation .chat-row-container .chat-row-time {
+  grid-column: 1 / -1; min-width: 0; justify-content: flex-start; opacity: 1; font-size: 11px;
+}
+.phone-navigation .project-new-chat { opacity: 1; }
+
+.workspace-shell[data-phone] .phone-chat-actions {
+  inset: auto 0 calc(var(--phone-keyboard-inset, 0px) / var(--interface-scale, 1)); width: var(--workspace-viewport-width); max-width: none; margin: 0 auto;
+  padding: 0 max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  border-radius: 18px 18px 0 0;
+}
+.phone-chat-actions > header { border-bottom: 1px solid var(--border); }
+.phone-chat-actions .phone-toolbar {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding-top: 6px;
+}
+.phone-toolbar .related-chat-actions { display: contents; }
+.phone-toolbar .workspace-icon {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; justify-content: flex-start;
+  width: 100%; min-height: 44px; padding: 0 6px; color: var(--text); text-align: left;
+}
+.phone-toolbar .workspace-icon::after { content: attr(aria-label); }
+.phone-toolbar .chat-access { display: contents; }
+.phone-toolbar .chat-access > .phone-action-caption, .phone-scale-label {
+  padding: 0 6px; border: 0; color: var(--text); font-size: 14px;
+}
+.phone-toolbar .workspace-select, .phone-toolbar .chat-access > span:last-child {
+  justify-self: end; min-height: 40px; margin: 2px 0; font-size: 14px;
+}
+[data-phone] .workspace-dialog > header > .workspace-icon { width: 44px; height: 44px; }
+.workspace-shell[data-phone] .workspace-settings {
+  width: var(--workspace-viewport-width); max-width: none;
+  height: var(--workspace-viewport-height); max-height: var(--workspace-viewport-height);
+  border: 0; border-radius: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+[data-phone] .workspace-settings[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+[data-phone] .settings-layout { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+[data-phone] .settings-nav { display: none; }
+[data-phone] .workspace-select.settings-section-picker { display: flex; width: auto; margin: 8px 12px; }
+[data-phone] .settings-content { padding: 12px; }
+
+/* Before dynamic viewport units, Android resized the layout viewport for the IME. */
+@supports not (height: 100dvh) {
+  .workspace-shell[data-phone] {
+    font-family: "Segoe UI", Roboto, Arial, sans-serif;
+  }
+  [data-phone] button, [data-phone] summary, [data-phone] textarea { color: inherit; background-color: transparent; }
+  [data-phone] .bridge-send { background: var(--action); color: var(--action-ink); }
+  [data-phone] .bridge-editor textarea { border: 0; }
+  [data-phone] .workspace-chat-title h1, .phone-navigation .workspace-row > svg + span,
+  .phone-navigation .workspace-row > img + span { margin-left: 6px; }
+  [data-phone] .composer-status-link { color: var(--accent-strong); padding: 0; }
+  [data-phone] button:disabled { opacity: .46; }
+  [data-phone] .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
+  [data-phone] .settings-content { overflow: auto; }
+  [data-phone] .workspace-dialog { max-height: calc(var(--workspace-viewport-height) - 12px); }
+  [data-phone] .personal-settings { grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; }
+  [data-phone] .personal-settings[data-menu-open="false"] > .personal-sidebar,
+  [data-phone] .personal-settings[data-menu-open="true"] > .personal-editor { display: none; }
+  [data-phone] .personal-menu-trigger, [data-phone] .personal-menu-back, [data-phone] .personal-editor-header[data-empty] { display: flex; }
+  [data-phone] .personal-sidebar { overflow-y: auto; }
+  [data-phone] .personal-editor-header { flex-wrap: wrap; }
+  [data-phone] .personal-fields { grid-template-columns: minmax(0, 1fr); }
+}

@@ -15,7 +15,7 @@ export function InfoHint({ label, children, descriptionId }: { label: string; ch
   useLayoutEffect(() => {
     if (!open || !button.current || !tip.current) return;
     const hint = tip.current, trigger = button.current;
-    hint.showPopover();
+    hint.showPopover?.();
     function place() {
       const anchor = trigger.getBoundingClientRect(), box = hint.getBoundingClientRect();
       const scale = interfaceScale(trigger);
@@ -30,7 +30,7 @@ export function InfoHint({ label, children, descriptionId }: { label: string; ch
     document.addEventListener('scroll', place, true);
     window.addEventListener('resize', place);
     return () => {
-      hint.hidePopover();
+      hint.hidePopover?.();
       document.removeEventListener('keydown', escape, true);
       document.removeEventListener('pointerdown', outside);
       document.removeEventListener('scroll', place, true);
@@ -40,7 +40,7 @@ export function InfoHint({ label, children, descriptionId }: { label: string; ch
   return <>
     <button ref={button} type="button" className="workspace-icon" aria-label={label} aria-describedby={open ? id : undefined}
       onPointerEnter={reveal} onPointerLeave={leave} onFocus={reveal} onBlur={leave} onClick={reveal}><Info size={15} /></button>
-    <div ref={tip} id={id} role="tooltip" popover="manual" className="settings-info-hint" onPointerEnter={reveal} onPointerLeave={leave}>
+    <div ref={tip} id={id} role="tooltip" hidden={!open} popover="manual" className="settings-info-hint" onPointerEnter={reveal} onPointerLeave={leave}>
       {children}
     </div>
   </>;

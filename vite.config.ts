@@ -21,5 +21,7 @@ const compressedAssets: Plugin = {
     }
   },
 };
-export default defineConfig({ plugins: [react(), tailwindcss(), compressedAssets], build: { outDir: 'dist/client', emptyOutDir: true },
+// Include the Android WebView used by Fastkore alongside Vite's desktop/browser targets.
+const browsers = ['chrome83', 'edge111', 'firefox114', 'safari16.4', 'ios16.4'];
+export default defineConfig({ plugins: [react(), tailwindcss(), compressedAssets], build: { target: browsers, cssTarget: browsers, outDir: 'dist/client', emptyOutDir: true },
   server: { proxy: { '/api': 'http://127.0.0.1:8787' } } });

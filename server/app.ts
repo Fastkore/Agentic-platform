@@ -428,7 +428,11 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   });
   app.get('/auth/fastkore/challenge.js', (_request, reply) => reply.type('text/javascript; charset=utf-8').send(
     "const challenge = document.querySelector('meta[name=fastkore-login-challenge]');\n"
-    + "if (challenge) { window.chrome?.webview?.postMessage({ type: 'fastkore.sso.challenge', version: 1, login_challenge: challenge.content }); challenge.remove(); }\n"
+    + "if (challenge) {\n"
+    + "  const message = { type: 'fastkore.sso.challenge', version: 1, login_challenge: challenge.content };\n"
+    + "  if (window.chrome?.webview) window.chrome.webview.postMessage(message);\n"
+    + "  else window.FastkoreAndroid?.postMessage(JSON.stringify(message));\n"
+    + "  challenge.remove();\n}\n"
   ));
   app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 4096 }, (_r, body, done) => {
     const fields = new URLSearchParams(body as string), result: Record<string, string> = {};

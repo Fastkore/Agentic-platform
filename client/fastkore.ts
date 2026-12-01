@@ -5,13 +5,59 @@ export interface WebViewHost {
   addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
   removeEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
 }
-export function webViewHost(): WebViewHost | undefined { return (window as Window & { chrome?: { webview?: WebViewHost } }).chrome?.webview; }
+type MessageListener = (event: { data: unknown }) => void;
+interface AndroidChannel extends Omit<WebViewHost, 'postMessage'> {
+  postMessage(json: string): void;
+}
+
+export const androidChannel = () => (window as Window & { FastkoreAndroid?: AndroidChannel }).FastkoreAndroid;
+export const desktopChannel = () => (window as Window & { chrome?: { webview?: WebViewHost } }).chrome?.webview;
+
+export function androidWebViewHost(channel: AndroidChannel): WebViewHost {
+  const listeners = new Map<MessageListener, MessageListener>();
+  return {
+    postMessage: value => channel.postMessage(JSON.stringify(value)),
+    addEventListener(type, listener) {
+      if (listeners.has(listener)) return;
+      const receive: MessageListener = ({ data }) => {
+        if (typeof data !== 'string') return;
+        let value: unknown;
+        try { value = JSON.parse(data); } catch { return; }
+        listener({ data: value });
+      };
+      listeners.set(listener, receive);
+      channel.addEventListener(type, receive);
+    },
+    removeEventListener(type, listener) {
+      const receive = listeners.get(listener);
+      if (receive) channel.removeEventListener(type, receive);
+      listeners.delete(listener);
+    },
+  };
+}
+
+let androidHost: WebViewHost | undefined;
+export function webViewHost(): WebViewHost | undefined {
+  const desktop = desktopChannel();
+  if (desktop) return desktop;
+  const android = androidChannel();
+  if (android) return androidHost ??= androidWebViewHost(android);
+}
+
+export function hostRequestId(): string {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
 
 export function openFastkoreBrowser(url: string) {
   const host = webViewHost();
   if (!host) return Promise.resolve(false);
   return new Promise<boolean>(resolve => {
-    const request_id = crypto.randomUUID();
+    const request_id = hostRequestId();
     const finish = (ok: boolean) => {
       clearTimeout(timer);
       host.removeEventListener('message', receive);
@@ -84,7 +130,7 @@ const navigationErrors = {
 export function openFastkoreTarget(host: WebViewHost, target: FastkoreNavigationTarget, signal: AbortSignal) {
   return new Promise<string | null>(resolve => {
     if (signal.aborted) { resolve(null); return; }
-    const request_id = crypto.randomUUID();
+    const request_id = hostRequestId();
     const base = { version: 1, request_id, installation_id: target.installationId };
     const finish = (message: string | null) => {
       clearTimeout(timer);
