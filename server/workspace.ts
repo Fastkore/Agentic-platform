@@ -1654,10 +1654,10 @@ export class Workspace {
         const query = historyTopic.slice(0,320);
         const hits=search.search(principal(credentialId),query,fastkoreContext,{projectId:project.id,chat},run.id);
         // Only protected references travel back to the chat. The transient reader cannot write to ERP.
-        const evidence=hits.slice(0,3);
+        const evidence=hits;
         historyReferences={refs:evidence.map(({chatId,messageId,contextIds})=>({chatId,messageId,contextIds,query}))};
         if(evidence.length > 1) {
-          historyReferences.answer='Нашлось несколько обсуждений. Какое из них продолжить? Откройте нужное в источниках.';
+          historyReferences.answer='Нашлось несколько обсуждений. Выберите нужное из списка.';
           historyReferences.fingerprint=evidenceFingerprint(evidence);
         } else if(evidence.length) {
           try {

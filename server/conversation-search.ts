@@ -91,6 +91,8 @@ export class ConversationSearch {
     const entries = this.accessible(p, destination),
       terms = searchTerms(query);
     if (destination && !terms.length) return [];
+    const currentObject = destination && /^(?:эт(?:от|ого|ой|у)|текущ(?:ий|его|ей|ую)|открыт(?:ый|ого|ой|ую))\s+(?:объект|карточк|заказ|сч[её]т|обращени)[а-яё]*[.!?]?$/iu.test(query.trim());
+    if (currentObject && context?.view !== 'card') return [];
     const indexed = this.index.candidates(query, [...entries.keys()]);
     const objectMessages =
       context?.view === 'card' && context.entity_ids[0] && p.credential.installationId
@@ -139,7 +141,8 @@ export class ConversationSearch {
         const subject = topic ? topic.title + ' ' + topic.summary + ' ' + topic.nextStep : '';
         if (idsInQuery.length && !matchesNumber(label + ' ' + m.text + ' ' + subject)) continue;
         // A shared word such as «УПД» cannot establish a match for a multi-term history request.
-        if (destination && count(label + ' ' + m.text + ' ' + subject) < Math.min(terms.length, 2)) continue;
+        if (currentObject ? !sameObject && !recordIds.has(id) :
+          destination && count(label + ' ' + m.text + ' ' + subject) < Math.min(terms.length, 2)) continue;
         const score =
           base + count(subject) * 4 + count(m.text) * 2 + (indexedIds?.has(id) ? 3 : 0) + (recordIds.has(id) ? 18 : 0);
         if (terms.length && !score) continue;

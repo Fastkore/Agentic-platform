@@ -76,6 +76,12 @@ const chatApiBase = (projectId: string, chatId?: string) => projectId === assist
   : (chatId ? '/api/projects/' + encodeURIComponent(projectId) + '/chats/' + encodeURIComponent(chatId) : '/api/projects/' + encodeURIComponent(projectId) + '/chats');
 const unassignedChatsUrl = '/api/chats/without-project';
 const unassignedGroupId = 'without-project';
+async function loadSourceChat(hit: Pick<ConversationHit,'chatId'|'messageId'|'projectId'>, signal: AbortSignal) {
+  const source = await api<ConversationHit>('/api/conversations/' + encodeURIComponent(hit.chatId) + '/messages/' + encodeURIComponent(hit.messageId), {signal});
+  const chat = await api<ChatView>(chatApiBase(source.projectId,source.chatId), {signal});
+  if (!chat.messages.some(m => m.id === hit.messageId && m.status === 'complete')) throw new Error('Реплика больше недоступна.');
+  return chat;
+}
 const settingsSections = {
   team: { label: 'Команда', icon: Users },
   projects: { label: 'Проекты', icon: Folder },
@@ -1476,11 +1482,11 @@ function App() {
     projectFromComposer.current = false;
     setPanel(null);
   };
-  const renderHistory = (conversation: Chat, project: string, markedId?: string) => <>
+  const renderHistory = (conversation: Chat, project: string, markedId?: string, previewId?: string): React.ReactNode => <>
       {conversation.messages.filter(message => message.status !== 'running' || message.text.trim() || message.attachments.length)
         .map(message => <article key={message.id} className={'conversation-message is-' + message.role}
-          data-source-id={message.id} data-source-target={sourceTarget?.messageId===message.id || undefined}
-          data-review-target={message.id === markedId || undefined} tabIndex={message.id === markedId || sourceTarget?.messageId===message.id ? -1 : undefined}>
+          data-source-id={message.id} data-source-target={(previewId ?? sourceTarget?.messageId)===message.id || undefined}
+          data-review-target={message.id === markedId || undefined} tabIndex={message.id === markedId || (previewId ?? sourceTarget?.messageId)===message.id ? -1 : undefined}>
         {message.id === markedId && <small className="review-mark">Отмеченный запрос</small>}
         {message.role === 'assistant' ? message.text && <ChatMarkdown text={message.text} origin={location.origin}
           fastkoreInstallationId={inFastkore && message.status === 'complete' ? erpAuth?.installationId : undefined}
@@ -1490,9 +1496,9 @@ function App() {
             {message.specialistName && <small title="Консультант для этого запроса">@{message.specialistName.toLocaleLowerCase('ru')}</small>}
             {message.text}
           </div>}
-        {message.historyAnswer && <p className="conversation-history-answer">{message.historyAnswer}</p>}
-        {message.historyHits && (message.historyHits.length ? <details className="conversation-sources"><summary>Источники ({message.historyHits.length})</summary>
-          <ConversationMatches hits={message.historyHits} open={hit=>void openConversationSource(hit.chatId,hit.messageId)} /></details>
+        {!previewId && message.historyAnswer && <p className="conversation-history-answer">{message.historyAnswer}</p>}
+        {!previewId && message.historyHits && (message.historyHits.length ? <ConversationMatches hits={message.historyHits}
+          load={loadSourceChat} renderChat={(source,project,id)=>renderHistory(source,project,undefined,id)} />
           : <p>В доступной переписке совпадений не найдено.</p>)}
         {message.status === 'complete' && !!message.visuals?.length && <ChatVisuals visuals={message.visuals} />}
         {message.attachments.length > 0 && <div className="conversation-files">{message.attachments.map(file => {
@@ -2054,7 +2060,7 @@ function App() {
       </form>
       {error && <div className="inline-error" role="alert">{error}</div>}
       <div className="search-results">
-        {historyLookup?.userId===user.id && historyLookup.contextVersion===contextVersion && <ConversationMatches hits={historyResults} open={hit=>void openConversationSource(hit.chatId,hit.messageId)} />}
+        {historyLookup?.userId===user.id && historyLookup.contextVersion===contextVersion && <ConversationMatches hits={historyResults} load={loadSourceChat} renderChat={(source,project,id)=>renderHistory(source,project,undefined,id)} />}
         {searchable.map(({ project, matchingChats }) => <div key={project.id}>
           {project.id === unassignedGroupId ? <div className="workspace-row search-project"><Folder size={16} />{project.name}</div> :
             project.id === assistantProjectId ? <button className="workspace-row search-project" onClick={() => { openAssistant(); closePanel(); }}><img src={assistantIconSrc} alt="" className="fastis-avatar-sm" />{project.name}</button> :

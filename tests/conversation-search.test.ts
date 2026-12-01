@@ -14,6 +14,7 @@ test('conversation lookup requires a direct user request for cross-chat history 
     assert.equal(requestedHistoryTopic(q), undefined, q);
   assert.equal(requestedHistoryTopic('Найди в прошлых чатах, что решили по заказу 184?'),'что решили по заказу 184?');
   assert.equal(requestedHistoryTopic('/история УПД за ноябрь'),'УПД за ноябрь');
+  assert.equal(requestedHistoryTopic('Найди предыдущее упоминание этого объекта'),'этого объекта');
 });
 
 test('Anna shares and revokes an order discussion. Boris can independently read its ERP comment', async () => {
@@ -112,7 +113,7 @@ test('Anna shares and revokes an order discussion. Boris can independently read 
     const readersBefore = f.calls.filter(r=>r.consultation).length;
     await send(borisChat,boris.cookie,'Найди в прошлых чатах, что решили по заказу 184?');
     assert.equal((await answer()).historyHits.length,2);
-    assert.match((await answer()).historyAnswer,/Какое из них/);
+    assert.match((await answer()).historyAnswer,/Выберите нужное/);
     assert.equal(f.calls.filter(r=>r.consultation).length,readersBefore);
     assert.equal(erpComments.length, 1);
   } finally {
