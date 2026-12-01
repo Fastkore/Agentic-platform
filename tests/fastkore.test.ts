@@ -115,6 +115,30 @@ async function fixture(pairingClient?: PairingClient, setupMode: 'manual' | 'pai
     get calls() { return calls; }, setValidator: (fn: TicketValidator) => { validate = fn; } };
 }
 
+test('one stored card URI supplies Android with record IDs and keeps the WebView2 v1 message', async () => {
+  const installationId = randomUUID(), entitySetId = randomUUID(), entityId = randomUUID();
+  const entityUri = `fastkore://erp.example.test/business/ShowEntity?entity=${entityId.toUpperCase()}&entitySet=${entitySetId}`;
+  for (const android of [true, false]) {
+    let command: Record<string, unknown> | undefined;
+    const channel = {
+      postMessage(value: unknown) { command = android ? JSON.parse(value as string) : value as Record<string, unknown>; },
+      addEventListener() {}, removeEventListener() {},
+    };
+    const host = android ? androidWebViewHost(channel) : channel;
+    const controller = new AbortController();
+    const result = openFastkoreTarget(host, { installationId, entityUri }, controller.signal);
+    controller.abort();
+    await result;
+    assert.deepEqual(command, {
+      version: 1, type: 'fastkore.open_entity', request_id: command?.request_id, installation_id: installationId,
+      entity_uri: entityUri, ...(android ? {entity_set_id: entitySetId, entity_id: entityId} : {}),
+    });
+    command = undefined;
+    assert.match((await openFastkoreTarget(host, { installationId, entityUri: 'https://erp.example.test' }, new AbortController().signal))!, /ссылку/);
+    assert.equal(command, undefined);
+  }
+});
+
 test('Android navigation accepts only a matching v1 reply and removes its listener', async () => {
   const listeners = new Set<(event: { data: unknown }) => void>();
   let wire = '';
@@ -134,6 +158,71 @@ test('Android navigation accepts only a matching v1 reply and removes its listen
   reply(JSON.stringify(payload));
   reply(JSON.stringify({ ...payload, request_id: message.request_id, ok: false, error: 'wrong_installation' }));
   assert.match((await result)!, /установке Fastkore/);
+  assert.equal(listeners.size, 0);
+});
+
+test('a matching Android acknowledgement waits for the final card or tile result', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const listeners = new Set<(event: { data: unknown }) => void>();
+  let requestId = '';
+  const host = androidWebViewHost({
+    postMessage: json => { requestId = JSON.parse(json).request_id; },
+    addEventListener: (_type, listener) => { listeners.add(listener); },
+    removeEventListener: (_type, listener) => { listeners.delete(listener); },
+  });
+  const target = { installationId: randomUUID(), entityUri: `fastkore://erp.example.test/ShowEntity?entitySet=${randomUUID()}&entity=${randomUUID()}` };
+  const accepted = t.mock.fn();
+  function reply(type: string, fields: Record<string, unknown> = {}) {
+    const data = JSON.stringify({ type, version: 1, request_id: requestId, ...fields });
+    for (const listener of listeners) listener({ data });
+  }
+  const signal = new AbortController().signal;
+  const expired = openFastkoreTarget(host, target, signal, accepted);
+  const expiredId = requestId;
+  reply('fastkore.navigation_accepted', { request_id: randomUUID() });
+  reply('fastkore.navigation_accepted', { version: 2 });
+  t.mock.timers.tick(5000);
+  assert.match((await expired)!, /не ответил/);
+  assert.equal(accepted.mock.callCount(), 0);
+  assert.equal(listeners.size, 0);
+
+  const slow = openFastkoreTarget(host, target, signal, accepted);
+  reply('fastkore.navigation_accepted', { request_id: expiredId });
+  t.mock.timers.tick(4900);
+  reply('fastkore.navigation_accepted');
+  reply('fastkore.navigation_accepted');
+  assert.equal(accepted.mock.callCount(), 1);
+  t.mock.timers.tick(60000);
+  reply('fastkore.navigation_result', { request_id: expiredId, ok: false });
+  assert.equal(listeners.size, 1);
+  reply('fastkore.navigation_result', { ok: true });
+  assert.equal(await slow, null);
+  assert.equal(listeners.size, 0);
+
+  const failed = openFastkoreTarget(host, target, signal);
+  reply('fastkore.navigation_accepted');
+  t.mock.timers.tick(10000);
+  reply('fastkore.navigation_result', { ok: false, error: 'navigation_timeout' });
+  assert.match((await failed)!, /время ожидания ответа ERP/);
+  assert.equal(listeners.size, 0);
+
+  const controller = new AbortController();
+  const abandoned = openFastkoreTarget(host, target, controller.signal);
+  reply('fastkore.navigation_accepted');
+  controller.abort();
+  assert.equal(await abandoned, null);
+  assert.equal(listeners.size, 0);
+
+  const tile = openFastkoreTarget(host, { installationId: target.installationId, tileId: randomUUID() }, signal, accepted);
+  reply('fastkore.navigation_accepted', { request_id: expiredId });
+  assert.equal(accepted.mock.callCount(), 1);
+  reply('fastkore.navigation_accepted');
+  assert.equal(accepted.mock.callCount(), 2);
+  t.mock.timers.tick(6000);
+  reply('fastkore.navigation_result', { request_id: expiredId, ok: true });
+  assert.equal(listeners.size, 1);
+  reply('fastkore.navigation_result', { ok: false, error: 'target_unavailable' });
+  assert.equal(await tile, 'Эта плитка недоступна в мобильном Fastkore');
   assert.equal(listeners.size, 0);
 });
 

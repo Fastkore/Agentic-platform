@@ -1,6 +1,8 @@
 import type { FastkoreNavigationTarget } from '../shared/types';
+import { parseFastkoreCardUri } from '../shared/fastkore-url';
 
 export interface WebViewHost {
+  readonly platform?: 'android';
   postMessage(value: unknown): void;
   addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
   removeEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
@@ -16,6 +18,7 @@ export const desktopChannel = () => (window as Window & { chrome?: { webview?: W
 export function androidWebViewHost(channel: AndroidChannel): WebViewHost {
   const listeners = new Map<MessageListener, MessageListener>();
   return {
+    platform: 'android',
     postMessage: value => channel.postMessage(JSON.stringify(value)),
     addEventListener(type, listener) {
       if (listeners.has(listener)) return;
@@ -124,14 +127,16 @@ const navigationErrors = {
   wrong_installation: 'Откройте чат в той установке Fastkore, к которой он привязан.',
   invalid_target: 'Fastkore не смог прочитать ссылку на карточку или плитку.',
   navigation_failed: 'Не удалось открыть карточку или плитку в Fastkore.',
+  navigation_timeout: 'Истекло время ожидания ответа ERP.',
   not_ready: 'Окно Fastkore ещё не готово. Повторите попытку.',
 };
 
-export function openFastkoreTarget(host: WebViewHost, target: FastkoreNavigationTarget, signal: AbortSignal) {
+export function openFastkoreTarget(host: WebViewHost, target: FastkoreNavigationTarget, signal: AbortSignal, onAccepted?: () => void) {
   return new Promise<string | null>(resolve => {
     if (signal.aborted) { resolve(null); return; }
     const request_id = hostRequestId();
     const base = { version: 1, request_id, installation_id: target.installationId };
+    let accepted = false;
     const finish = (message: string | null) => {
       clearTimeout(timer);
       host.removeEventListener('message', receive);
@@ -142,7 +147,19 @@ export function openFastkoreTarget(host: WebViewHost, target: FastkoreNavigation
     const receive = ({ data }: { data: unknown }) => {
       if (!data || typeof data !== 'object') return;
       const { type, version, request_id: id, ok, error } = data as Record<string, unknown>;
-      if (type !== 'fastkore.navigation_result' || version !== 1 || id !== request_id || typeof ok !== 'boolean') return;
+      if (version !== 1 || id !== request_id) return;
+      if (type === 'fastkore.navigation_accepted' && host.platform === 'android' && !accepted) {
+        accepted = true;
+        // The APK now owns the ERP deadline and returns the final result, including a timeout.
+        clearTimeout(timer);
+        onAccepted?.();
+        return;
+      }
+      if (type !== 'fastkore.navigation_result' || typeof ok !== 'boolean') return;
+      if (!ok && error === 'target_unavailable' && host.platform === 'android' && 'tileId' in target) {
+        finish('Эта плитка недоступна в мобильном Fastkore');
+        return;
+      }
       finish(ok ? null : typeof error === 'string' && Object.hasOwn(navigationErrors, error)
         ? navigationErrors[error as keyof typeof navigationErrors] : navigationErrors.navigation_failed);
     };
@@ -150,8 +167,14 @@ export function openFastkoreTarget(host: WebViewHost, target: FastkoreNavigation
     host.addEventListener('message', receive);
     signal.addEventListener('abort', abort, { once: true });
     try {
-      host.postMessage('entityUri' in target ? { ...base, type: 'fastkore.open_entity', entity_uri: target.entityUri }
-        : { ...base, type: 'fastkore.open_tile', tile_id: target.tileId });
+      if ('entityUri' in target) {
+        const card = parseFastkoreCardUri(target.entityUri);
+        if (!card) { finish(navigationErrors.invalid_target); return; }
+        const ids = host.platform === 'android' ? { entity_set_id: card.entitySetId, entity_id: card.entityId } : {};
+        host.postMessage({ ...base, type: 'fastkore.open_entity', entity_uri: card.uri, ...ids });
+      } else {
+        host.postMessage({ ...base, type: 'fastkore.open_tile', tile_id: target.tileId });
+      }
     } catch { finish(navigationErrors.navigation_failed); }
   });
 }

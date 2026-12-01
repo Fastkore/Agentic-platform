@@ -2405,7 +2405,7 @@ function FastkoreProjectRename({ children, name, save }: {
 }
 
 function LinkedFastkoreNotice({ target, elsewhere }: { target?: FastkoreNavigationTarget; elsewhere: boolean }) {
-  const [pending, setPending] = useState(false);
+  const [pendingLabel, setPendingLabel] = useState<string>();
   const [hint, setHint] = useState<string>();
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -2415,21 +2415,21 @@ function LinkedFastkoreNotice({ target, elsewhere }: { target?: FastkoreNavigati
     const controller = new AbortController();
     request.current = controller;
     setHint(undefined);
-    setPending(true);
+    setPendingLabel(host.platform === 'android' ? 'Ожидаем Fastkore…' : 'Открываем…');
     try {
-      const error = await openFastkoreTarget(host, target, controller.signal);
+      const error = await openFastkoreTarget(host, target, controller.signal, () => setPendingLabel('Открываем…'));
       if (!controller.signal.aborted) setHint(error ?? 'Ожидаем контекст открытого окна Fastkore…');
     } catch {
       if (!controller.signal.aborted) setHint('Не удалось отправить команду перехода. Откройте цель вручную.');
     } finally {
       request.current = null;
-      if (!controller.signal.aborted) setPending(false);
+      if (!controller.signal.aborted) setPendingLabel(undefined);
     }
   }
   return <p className="composer-status" role="status">
     {elsewhere ? 'Чат связан с другим окном Fastkore.' : 'Объект этого чата в Fastkore.'}{' '}
-    {host && target ? <button type="button" className="composer-status-link" aria-label="Открыть в Fastkore" disabled={pending}
-      onClick={() => void open(host, target)}>{pending ? 'Открываем…' : 'Открыть'}</button>
+    {host && target ? <button type="button" className="composer-status-link" aria-label={pendingLabel ?? 'Открыть в Fastkore'} disabled={!!pendingLabel}
+      onClick={() => void open(host, target)}>{pendingLabel ?? 'Открыть'}</button>
       : 'Откройте связанный список или карточку вручную.'}
     {hint && ' · ' + hint}
   </p>;
