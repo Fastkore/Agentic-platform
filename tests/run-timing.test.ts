@@ -38,3 +38,15 @@ test('unfinished tools are timed on failure without including arguments or respo
   assert.equal(timing.outsideToolsMs, 0);
   assert.equal(JSON.stringify(timing).includes('GetOrders'), false);
 });
+
+test('conversation lookup has its own timing and does not count towards ERP time', () => {
+  let now = 0;
+  const timing: RunTiming = { queueMs: 0, tools: {} };
+  const trace = timeExecutor(timing, () => now);
+  trace.event({ kind: 'tool', toolCallId: 'history', text: 'fastkore_history_search' });
+  now = 120;
+  trace.event({ kind: 'tool-end', toolCallId: 'history' });
+  trace.finish();
+  assert.equal(timing.tools.history?.totalMs, 120);
+  assert.equal(timing.erpToolWallMs, 0);
+});

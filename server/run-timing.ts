@@ -5,6 +5,7 @@ import type { CodexEvent } from './codex.js';
 export const elapsedMs = (started: number) => Math.round(performance.now() - started);
 
 function toolKind(name: string): RunToolKind {
+  if (name === 'fastkore_history_search') return 'history';
   if (name.startsWith('fastkore_cli_')) return 'cli';
   if (name.startsWith('fastkore_')) return 'mcp';
   if (name.startsWith('internet_')) return 'internet';

@@ -79,7 +79,7 @@ export interface ProjectRoleLabel extends ProjectRole { name: string; installati
 export interface ProjectRoleSettings extends ProjectRolePolicy { available: ProjectRoleLabel[] }
 export const maxProjectInstructions = 2000;
 export interface Project { id: string; name: string; instructions?: string; directory: string; chats: Chat[]; attachments: Attachment[]; rolePolicy?: ProjectRolePolicy; agentPolicy?: ProjectAgentPolicy; chatDefaults?: ProjectChatDefaults; chatTools?: AgentToolId[]; chatAllowWrite?: boolean; legacyChatFileIds?: string[] | null; revokeRetiredChatGrants?: true; deletedAt?: string }
-export type RunToolKind = 'cli' | 'mcp' | 'internet' | 'knowledge' | 'specialist' | 'other';
+export type RunToolKind = 'cli' | 'mcp' | 'internet' | 'knowledge' | 'history' | 'specialist' | 'other';
 export interface RunTiming {
   queueMs: number;
   connectionMs?: number;

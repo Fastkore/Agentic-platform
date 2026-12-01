@@ -1,6 +1,7 @@
 import type { RunToolContext } from '../shared/types';
 
 export function runToolLabel(tool: string, context?: RunToolContext) {
+  if (tool === 'fastkore_history_search') return 'Поиск по переписке';
   const area = context?.scope === 'erp' ? 'ERP' : 'текущий список';
   if (tool === 'fastkore_cli_data_query') {
     const page = context?.pageSize !== undefined ? (context.continuation ? 'следующая страница' : 'страница') + ` до ${context.pageSize}` : undefined;
