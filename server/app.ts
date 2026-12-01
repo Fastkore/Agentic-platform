@@ -608,7 +608,8 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
         draft.security?.audit.unshift({ id: randomUUID(), actorId: actor.id, action: 'erp.role.permissions', targetId: installationId + '/' + roleId, createdAt: new Date().toISOString() });
         draft.security?.audit.splice(1000);
         return { mcp: value.mcp, cli: value.cli, readOnly: value.readOnly, createProjects: value.createProjects,
-          assistant: value.assistant, fileWrite: value.fileWrite, codeExecution: value.codeExecution,
+          assistant: value.assistant, fileWrite: value.fileWrite,
+          ...(value.codeExecution || request.body.codeExecution !== undefined ? { codeExecution: value.codeExecution } : {}),
           webSearch: value.webSearch, webRead: value.webRead, webRequests: value.webRequests, revision: value.revision };
       });
       if (!result.fileWrite) workspace.revokeFileWrites();
