@@ -1248,9 +1248,10 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
     }, agentProfileId);
     return reply.code(result.created ? 201 : 200).send({ projectId: result.projectId, chat: viewChat(request, result.chat) });
   });
-  app.post<{ Params: { projectId: string }; Body: { title?: string; model?: string; agentProfileId?: string } }>('/api/projects/:projectId/chats', { schema: { body: object({ title: string(120), model: modelSchema, agentProfileId: identifier }) } }, async (request, reply) => {
+  const chatSettingsSchema = { model: modelSchema, reasoningEffort: { enum: ['low', 'medium', 'high', 'xhigh'] } };
+  app.post<{ Params: { projectId: string }; Body: { title?: string; model?: string; reasoningEffort?: Settings['reasoningEffort']; agentProfileId?: string } }>('/api/projects/:projectId/chats', { schema: { body: object({ title: string(120), ...chatSettingsSchema, agentProfileId: identifier }) } }, async (request, reply) => {
     const check = () => requestProject(request, request.params.projectId); check();
-    const c = await workspace.addChat(request.params.projectId, request.body.title, request.body.model, user(request).id, check, request.body.agentProfileId); return reply.code(201).send(access.viewChat(c));
+    const c = await workspace.addChat(request.params.projectId, request.body.title, request.body.model, user(request).id, check, request.body.agentProfileId, undefined, request.body.reasoningEffort); return reply.code(201).send(access.viewChat(c));
   });
   type ChatParams = { projectId: string; chatId: string };
   const chatPath = '/api/projects/:projectId/chats/:chatId';
@@ -1458,12 +1459,12 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
       .filter(chat => !chat.archivedAt && access.canAccessAssistantChat(p.user, chat, p.credential))
       .map(chat => ({ ...access.chatSummary(chat, ownerName(chat.ownerId)), pinned: pinned.has(chat.id) || undefined, archivedAt: chat.archivedAt }));
   });
-  app.post<{ Body: { title?: string; model?: string } }>('/api/assistant/chats', {
-    schema: { body: object({ title: string(120), model: modelSchema }) },
+  app.post<{ Body: { title?: string; model?: string; reasoningEffort?: Settings['reasoningEffort'] } }>('/api/assistant/chats', {
+    schema: { body: object({ title: string(120), ...chatSettingsSchema }) },
   }, async (request, reply) => {
     const check = () => requireAssistant(request);
     const p = check();
-    const created = await workspace.addAssistantChat(p.credential, p.user.id, request.body?.title, request.body?.model, check);
+    const created = await workspace.addAssistantChat(p.credential, p.user.id, request.body?.title, request.body?.model, check, request.body?.reasoningEffort);
     return reply.code(201).send(access.viewChat(created, p.credential));
   });
   const assistantChatPath = '/api/assistant/chats/:chatId';
@@ -1478,7 +1479,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
     schema: { body: object({ pinned: { type: 'boolean' } }, ['pinned']) },
   }, request => access.setChatPinned(request.body.pinned, () => ({ actor: user(request), chat: requestAssistantChat(request, { edit: true }) })));
   app.patch<{ Params: { chatId: string }; Body: { model?: string; reasoningEffort?: Settings['reasoningEffort'] } }>(assistantChatPath, {
-    schema: { body: { ...object({ model: modelSchema, reasoningEffort: { enum: ['low', 'medium', 'high', 'xhigh'] } }), minProperties: 1 } },
+    schema: { body: { ...object(chatSettingsSchema), minProperties: 1 } },
   }, async request => {
     const check = () => requestAssistantChat(request, { edit: true }); check();
     return viewChat(request, await workspace.changeChatModel(assistantProjectId, request.params.chatId, request.body.model, check, request.body.reasoningEffort));

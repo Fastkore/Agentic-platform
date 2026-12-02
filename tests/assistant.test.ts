@@ -26,6 +26,7 @@ async function fixture(run?: CodexRunner['run']) {
   const workspace = new Workspace(store, {
     isolated: true,
     inspect: (_path, signal) => cli.inspect(process.execPath, signal),
+    listModels: () => cli.listModels(process.execPath),
     run: run ?? ((input, events, signal) => cli.run({ ...input, cliPath: process.execPath }, events, signal)),
   });
   await workspace.settings({ cliPath: process.execPath, includePreviews: false });
@@ -145,13 +146,17 @@ test('Fastis inherits employee ERP role permissions, uses reference screen conte
       enabled: true, instructions: 'Исключай отменённые заказы.', revision: settingsBefore.revision,
     })).statusCode, 200);
 
-    const chat = (await f.req('POST', '/api/assistant/chats', alice.token, {})).json();
+    const chat = (await f.req('POST', '/api/assistant/chats', alice.token, { model: 'test-b', reasoningEffort: 'low' })).json();
+    assert.equal(chat.model, 'test-b');
+    assert.equal(chat.reasoningEffort, 'low');
     // 1) System-wide question WITHOUT screen context.
     const r1 = await f.req('POST', `/api/assistant/chats/${chat.id}/messages`, alice.token, {
       text: 'Какие заказы просрочены на этой неделе?',
     });
     assert.equal(r1.statusCode, 202);
     await waitIdle(f.workspace);
+    assert.equal(captured[0].model, 'test-b');
+    assert.equal(captured[0].reasoningEffort, 'low');
     assert.equal(forceReadOnlyCalls[0], false, 'Fastis inherits employee ERP role CLI/MCP permissions');
     assert.match(captured[0].prompt, /общесистемный помощник Финист/);
     assert.match(captured[0].prompt, /Исключай отменённые заказы/);
@@ -199,6 +204,15 @@ test('Fastis inherits employee ERP role permissions, uses reference screen conte
     assert.equal((await f.req('GET', '/api/assistant/chats', alice.token)).json().length, 0);
     const projectChats = (await f.req('GET', `/api/projects/${f.project.id}/chats`, alice.token)).json() as { id: string; title: string }[];
     assert.ok(projectChats.some(item => item.id === chat.id && item.title === 'Разбор заказа #142'));
+
+    const projectPath = `/api/projects/${f.project.id}/chats`;
+    const ordinary = await f.req('POST', projectPath, f.admin, { model: 'test-b', reasoningEffort: 'medium' });
+    assert.equal(ordinary.statusCode, 201);
+    const first = await f.req('POST', `${projectPath}/${ordinary.json().id}/messages`, f.admin, { text: 'Hello' });
+    assert.equal(first.statusCode, 202);
+    await waitIdle(f.workspace);
+    assert.equal(captured.at(-1)?.model, 'test-b');
+    assert.equal(captured.at(-1)?.reasoningEffort, 'medium');
 
     // 6) Persistence across SQLite Store reload.
     const persistent = (await f.req('POST', '/api/assistant/chats', f.admin, { title: 'Переживёт рестарт' })).json();

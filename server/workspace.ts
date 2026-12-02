@@ -378,7 +378,7 @@ export class Workspace {
       return next;
     });
   }
-  async addAssistantChat(credential: Credential, ownerId: string, title?: string, model = '', authorize?: () => void) {
+  async addAssistantChat(credential: Credential, ownerId: string, title?: string, model = '', authorize?: () => void, reasoningEffort?: Settings['reasoningEffort']) {
     this.writable();
     if (model) await this.validateModel(model);
     authorize?.();
@@ -392,7 +392,7 @@ export class Workspace {
       updatedAt: new Date().toISOString(),
       messages: [],
       model: model || defaults.model || '',
-      reasoningEffort: defaults.reasoningEffort,
+      reasoningEffort: reasoningEffort ?? defaults.reasoningEffort,
       ownerId,
       visibility: 'private',
       ...(credential.source === 'fastkore' ? {
@@ -739,7 +739,7 @@ export class Workspace {
     catch (error) { this.store.state.projects = this.store.state.projects.filter(item => item !== project); throw error; }
     return project;
   }
-  async addChat(projectId: string, title?: string, model = '', ownerId?: string, authorize?: () => void, agentProfileId?: string, fastkoreBinding?: FastkoreChatBinding) {
+  async addChat(projectId: string, title?: string, model = '', ownerId?: string, authorize?: () => void, agentProfileId?: string, fastkoreBinding?: FastkoreChatBinding, reasoningEffort?: Settings['reasoningEffort']) {
     this.writable();
     await this.validateModel(model);
     authorize?.();
@@ -748,7 +748,7 @@ export class Workspace {
     if (agentProfileId === projectChatGrantId) agentProfileId = undefined;
     const customTitle = title?.trim();
     const chat: Chat = { id: randomUUID(), title: customTitle || 'Новый диалог', titleCustomized: customTitle ? true : undefined,
-      updatedAt: new Date().toISOString(), messages: [], model, agentProfileId, ownerId, visibility: 'private', fastkoreBinding };
+      updatedAt: new Date().toISOString(), messages: [], model, reasoningEffort, agentProfileId, ownerId, visibility: 'private', fastkoreBinding };
     project.chats.unshift(chat);
     try { await this.store.save(); }
     catch (error) { project.chats = project.chats.filter(item => item !== chat); throw error; }

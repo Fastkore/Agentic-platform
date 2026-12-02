@@ -259,6 +259,7 @@ function App() {
   const [unassignedChats, setUnassignedChats] = useState<UnassignedChatSummary[]>([]);
   const [projectsExpanded, setProjectsExpanded] = useState(() => localStorage.getItem('bridge-projects-collapsed') !== '1');
   const [assistantExpanded, setAssistantExpanded] = useState(false);
+  const [draftSettings, setDraftSettings] = useState<Record<string, Partial<Pick<Chat, 'model' | 'reasoningEffort'>>>>({});
   const [attachScreenContext, setAttachScreenContext] = useState(false);
   const [openProjects, setOpenProjects] = useState<Record<string, boolean>>({});
   const [showAll, setShowAll] = useState<Record<string, boolean>>({});
@@ -435,6 +436,7 @@ function App() {
   const showScreenshot = inFastkore && !!erpAuth && readySession === erpAuth && hostSupportsScreenshot;
   const canReadFastkore = !!projectId && messageAgent?.toolIds.includes('fastkore') === true;
   const canStartChat = !chatId && projectChatAvailable;
+  const chatDraftSettings = canStartChat && !relatedDraftKey ? draftSettings[projectId] ?? {} : undefined;
   const canPromptForProject = !!status && !isAssistant && !chatId && !projectId && !(relatedLoading && currentErpContext.current.active);
   const canSend = !!status && screenshotSlot !== draftSlot && !(relatedLoading && currentErpContext.current.active && !isAssistant) && !status.executionDisabled && !codexUnavailable && (!attachments.length || canAttachToDraft)
     && !!messageAgent?.available && (!specialistId || otherSpecialists.some(agent => agent.id === specialistId)) && (chatId ? canEdit : canStartChat);
@@ -513,6 +515,7 @@ function App() {
   }
   useEffect(() => () => { if (screenshotRequest.current) clearTimeout(screenshotRequest.current.timer); }, []);
   function clearLogin() {
+    setDraftSettings({});
     sourceRequest.current++; openedSource.current=''; setHistoryResults([]); setSourceTarget(undefined);
     finishScreenshotRequest(); setReadySession(null); setScreenshotPreview(undefined); setUnassignedChats([]);
     authEpoch++; browserSession = false; csrfToken = ''; sessionUserId = ''; sendAttempt.current = null; setErpAuth(null); currentErpContext.current = {}; autoOpenRelated.current = undefined; homeAutoOpenedAssistant.current = false; pendingHomeAssistant.current = false; setErpChatKey(undefined); setRelatedChats(undefined); setContextProblem(undefined); setAgentCatalog(undefined); setCatalog(null); setModelError(''); accessKey = ''; sessionStorage.removeItem('bridge-key'); localStorage.removeItem('bridge-project'); localStorage.removeItem('bridge-chat'); setLoggedIn(false); setUser(null); setStatus(null); setProjects([]); setChatLists({}); setOpenProjects({}); setShowAll({}); setSidebarOpen(false); setChat(null); setModelPreview(undefined); setDrafts({}); setFiles({}); setSpecialists({}); setSubscription(null); setPanel(null); setProjectId(''); setChatId(''); setDiagnostics(''); setPasswordInput('');
@@ -973,17 +976,15 @@ function App() {
     void refresh();
     return () => { controller.abort(); clearTimeout(retry); };
   }, [loggedIn, !!user, setupRequired, !!status, codexUnavailable, status?.cli?.catalogRevision]);
-  async function changeModel(model: string) {
+  async function changeChatSettings(settings: (typeof draftSettings)[string]) {
+    if (chatDraftSettings) {
+      homeAutoOpenedAssistant.current = false;
+      setDraftSettings(old => ({ ...old, [projectId]: { ...old[projectId], ...settings } }));
+      return;
+    }
     const p = projectId, c = chatId;
     await action(async () => {
-      const updated = await api<Chat>(chatApiBase(p, c), { method: 'PATCH', body: JSON.stringify({ model }) });
-      if (selected.current.projectId === p && selected.current.chatId === c) setChat(updated);
-    });
-  }
-  async function changeReasoning(reasoningEffort: Settings['reasoningEffort']) {
-    const p = projectId, c = chatId;
-    await action(async () => {
-      const updated = await api<Chat>(chatApiBase(p, c), { method: 'PATCH', body: JSON.stringify({ reasoningEffort }) });
+      const updated = await api<Chat>(chatApiBase(p, c), { method: 'PATCH', body: JSON.stringify(settings) });
       if (selected.current.projectId === p && selected.current.chatId === c) setChat(updated);
     });
   }
@@ -996,13 +997,15 @@ function App() {
     return () => { alive = false; };
   }, [loggedIn, !!user, setupRequired, user?.roleId, panel, projectId, !!selectedProject, isAssistant]);
   async function createChat(project: string, context?: FastkoreContext, fresh = false, profileId?: string) {
+    const settings = project === projectId && !context && !profileId ? chatDraftSettings : undefined;
     const result = project === assistantProjectId
-      ? { projectId: assistantProjectId, chat: await post<Chat>('/api/assistant/chats', {}) }
+      ? { projectId: assistantProjectId, chat: await post<Chat>('/api/assistant/chats', settings ?? {}) }
       : context ? await post<{ projectId: string; chat: Chat }>('/api/fastkore/chats', { projectId: project, context, fresh, agentProfileId: profileId })
-        : { projectId: project, chat: await post<Chat>(`/api/projects/${project}/chats`, { agentProfileId: profileId }) };
+        : { projectId: project, chat: await post<Chat>(`/api/projects/${project}/chats`, { ...settings, agentProfileId: profileId }) };
     const { id, title, updatedAt, ownerId, ownerName, visibility, messages, linkedToFastkore } = result.chat;
     const summary: ChatSummary = { id, title, updatedAt, ownerId, ownerName, visibility, linkedToFastkore, messageCount: messages.length };
     const p = result.projectId;
+    if (settings) setDraftSettings(({ [p]: used, ...rest }) => rest);
     setChatLists(old => ({ ...old, [p]: [summary, ...(old[p] ?? []).filter(item => item.id !== id)] }));
     const key = context && fastkoreChatContextKey(context);
     if (key && currentErpContext.current.key === key) {
@@ -1446,8 +1449,8 @@ function App() {
     </div>;
   }
   const catalogOptions = catalog?.models.filter(model => !isAutomaticModel(model.id)).map(model => ({ value: model.id, label: model.name })) ?? [];
-  const chatModel = concreteModel(catalog, selectedSpecialist?.model || chat?.model || leadAgent?.model || status?.settings.model);
-  const chatReasoning = modelEffort(chatModel) ?? chat?.reasoningEffort ?? messageAgent?.reasoningEffort ?? status?.settings.reasoningEffort ?? 'high';
+  const chatModel = concreteModel(catalog, selectedSpecialist?.model || chatDraftSettings?.model || chat?.model || leadAgent?.model || status?.settings.model);
+  const chatReasoning = modelEffort(chatModel) ?? chatDraftSettings?.reasoningEffort ?? chat?.reasoningEffort ?? messageAgent?.reasoningEffort ?? status?.settings.reasoningEffort ?? 'high';
   const chatChoices = groupModelOptions(catalogOptions, chatModel, chatReasoning);
   const chatReasoningOptions = reasoningOptions.filter(option => (!chatChoices.variants.size || chatChoices.variants.has(option.value))
     && (!chatModel.startsWith('glm') || option.value !== 'medium'));
@@ -1720,8 +1723,11 @@ function App() {
         <div className="composer-actions">
           <ModelPicker key={status?.cli?.accountId} phone={phone} request={api} unavailableReason={codexNotice} revision={status?.codexLimitsRevision}
             model={chatModel} options={chatModels} effort={chatModel.startsWith('glm') && chatReasoning === 'medium' ? 'high' : chatReasoning}
-            levels={chatReasoningOptions} disabled={!canEdit || !canEditChatDetails || chatBusy || pending || modelsLoading}
-            onModel={model => void changeModel(model)} onEffort={value => { const variant = chatChoices.variants.get(value); if (variant) void changeModel(variant); else void changeReasoning(value); }} />
+            levels={chatReasoningOptions} disabled={(!chatDraftSettings && (!canEdit || !canEditChatDetails)) || chatBusy || pending || modelsLoading}
+            onModel={model => void changeChatSettings({ model })} onEffort={reasoningEffort => {
+              const model = chatChoices.variants.get(reasoningEffort);
+              void changeChatSettings(model ? { model } : { reasoningEffort });
+            }} />
           {canDictate && <VoiceDictation key={JSON.stringify([user.id, projectId, draftSlot, messageAgent?.id])} canSend={canSend && !pending}
             transcribe={async (wav, signal) => {
               const data = new FormData();
