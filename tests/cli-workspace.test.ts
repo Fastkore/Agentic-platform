@@ -4,8 +4,22 @@ import { mkdtemp, mkdir, readFile, readdir, writeFile, rm, symlink, stat, utimes
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CliWorkspace } from '../server/cli-workspace.js';
-import { commandArguments, commandCatalog, jobDirectory } from '../deploy/fastkore-cli-commands.mjs';
+import { commandArguments, commandCatalog, commandDescription, jobDirectory } from '../deploy/fastkore-cli-commands.mjs';
 import { createHash, randomUUID } from 'node:crypto';
+
+test('read help presents native examples as platform arguments and preserves the filter literally', () => {
+  const base = { name: 'data query', purpose: 'read rows', operation: 'read', required: [], optional: [], returns: 'rows' };
+  const exampleTemplate = 'FastkoreCLI data query --server "<address>" --user-ticket-stdin --entity-set "<id>" --filter "<guid> = 123" --page-size 20 --agent-compact';
+  const input = { ...base, exampleTemplate, exampleNote: 'Keep the scope', other: 'omit' };
+  assert.deepEqual(commandDescription(input), { ...base, exampleNote: input.exampleNote,
+    example: { command: 'data query', args: ['--entity-set', '<id>', '--filter', '<guid> = 123', '--page-size', '20'] } });
+  assert.deepEqual(commandDescription(base), base);
+  assert.deepEqual(commandDescription({ ...input, operation: 'write' }), { ...base, operation: 'write' });
+  for (const template of [exampleTemplate.replace('data query', 'data get'), exampleTemplate + ' --profile default',
+    exampleTemplate.replace('123"', '123'), 'x'.repeat(1001)]) {
+    assert.deepEqual(commandDescription({ ...input, exampleTemplate: template }), base);
+  }
+});
 
 test('CLI chat folders survive turns and isolate employees, projects and chats', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'cli-workspaces-'));

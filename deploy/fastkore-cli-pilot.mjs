@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { chmod, lstat, mkdtemp, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { commandCatalog, commandArguments, jobDirectory } from './fastkore-cli-commands.mjs';
+import { commandCatalog, commandArguments, commandDescription, jobDirectory } from './fastkore-cli-commands.mjs';
 import { CliProcessPool } from './cli-process-pool.mjs';
 import { readCommandOptions } from './fastkore-cli-reads.mjs';
 import { runCliProcess } from './fastkore-cli-output.mjs';
@@ -203,9 +203,7 @@ const server = createServer(async (req, res) => {
         return;
       }
       if (parsed.success !== true || !parsed.data?.name) throw new Error('Unexpected CLI contract');
-      const { name, purpose, operation, required, optional, returns } = parsed.data;
-      send(200, { ok: true, authenticated: false,
-        contract: { name, purpose, operation, required, optional, returns } });
+      send(200, { ok: true, authenticated: false, contract: commandDescription(parsed.data) });
   } catch {
     if (!res.destroyed) send(502, {});
   } finally { await dispose(); }

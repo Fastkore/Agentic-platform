@@ -324,7 +324,9 @@ export class CodexClient implements CodexRunner {
     const longWait = this.provider === 'openai' && request.model === 'gpt-6.2-sol' && request.allowCodeExecution !== false;
     if (longWait) config.push('-c', 'features.code_mode.default_exec_yield_time_ms=60000');
     const developerInstructions = longWait ? [request.developerInstructions,
-      'Для обычных вызовов exec и wait задавай yield_time_ms 60000. Жди результата в исполнителе, избегай секундных опросов. Короткое ожидание допустимо для интерактивных задач или если требуется промежуточный результат.'
+      'Для обычных вызовов exec и wait задавай yield_time_ms 60000. Жди результата в исполнителе, избегай секундных опросов. Короткое ожидание допустимо для интерактивных задач или если требуется промежуточный результат.',
+      tools?.definitions.some(tool => tool.name === 'fastkore_cli_execute') &&
+        'Для итогов предпочитай data aggregate, если он поддерживает нужные условия и область выборки. Когда нужны итоги по страницам Fastkore и готовый агрегат недоступен, считай в exec. Разбирай ответ tools.fastkore_cli_execute как typeof r==="string"?JSON.parse(r):r. Сверь свойства по typeGuid и guid в propertyDefinitions. Сохрани первую страницу, при необходимости покажи только определения и структуру одной строки. Обходи курсоры в цикле с прежними условиями. Храни промежуточный итог и курсор в store. Останавливайся при ошибке, повторе курсора или лимите. Пропуск поля учитывай отдельно от false и нуля. Выводи только итоги, число уникальных строк и страниц, readScope, признаки полноты и ошибки. При неполном чтении явно оговори границы вывода. Если запрошена детализация, сохрани и выдай также нужные строки.'
     ].filter(Boolean).join('\n') : request.developerInstructions;
     if (request.allowCodeExecution === false) config.push(...disabledCodeConfig);
     const server = this.appServer(request.cliPath, true, 15 * 60_000, config);

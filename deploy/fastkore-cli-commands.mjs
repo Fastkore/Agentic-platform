@@ -19,6 +19,28 @@ const fileOptions = new Set(['--file', '--out', '--spec', '--input', '--workspac
 const transportOptions = new Set(['--server', '--user-ticket-stdin', '--compare-profile', '--profile', '--user', '--username', '--password']);
 const formatOptions = new Set(['--json', '--agent-compact', '--agent-full']);
 
+// Only adapt the native read examples we understand. This is help text, never argv for execution.
+const exampleReads = new Set(['schema entity-set show', 'data query', 'data get', 'data aggregate']);
+export function commandDescription({ name, purpose, operation, required, optional, returns, exampleTemplate, exampleNote }) {
+  const contract = { name, purpose, operation, required, optional, returns };
+  if (operation !== 'read' || !exampleReads.has(name)) return contract;
+  const prefix = `FastkoreCLI ${name} --server "<address>" --user-ticket-stdin `;
+  if (typeof exampleTemplate !== 'string' || exampleTemplate.length > 1000 || !exampleTemplate.startsWith(prefix)) return contract;
+  let tail = exampleTemplate.slice(prefix.length).replace(/ --agent-compact$/, '');
+  const args = [];
+  while (tail) {
+    const match = /^(--(?:entity-set|entity|properties|links|filter|metrics|page-size)) (?:"([^"\r\n]+)"|(count|\d+))(?: +|$)/.exec(tail);
+    if (!match) return contract;
+    args.push(match[1], match[2] ?? match[3]);
+    tail = tail.slice(match[0].length);
+  }
+  if (args.length) {
+    if (typeof exampleNote === 'string' && exampleNote.length <= 600) contract.exampleNote = exampleNote;
+    contract.example = { command: name, args };
+  }
+  return contract;
+}
+
 export async function commandArguments(catalog, command, args, directory) {
   if (typeof command !== 'string' || !/^[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*$/.test(command) || !Array.isArray(args) || args.length > 160 ||
     args.some(value => typeof value !== 'string' || value.length > 32000 || value.includes('\0'))) throw Error('Invalid CLI command');
