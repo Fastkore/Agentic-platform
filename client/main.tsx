@@ -27,6 +27,7 @@ import { SidebarResizeHandle } from './SidebarResizeHandle';
 import { ComposerInput } from './ComposerInput';
 import { ChatAccessPopover } from './ChatAccessPopover';
 import { ChatModelControls, reasoningOptions } from './ChatModelControls';
+import { forgetResume, saveResume, takeResume, type ChatResume } from './fastkoreResume';
 import { runToolLabel } from './run-tool-label';
 import { WorkspaceDialog } from './WorkspaceDialog';
 import type { MatrixTarget } from './AccessPreviewDialog';
@@ -250,6 +251,9 @@ function App() {
   const [contextProblem, setContextProblem] = useState<string>();
   const [erpFilter, setErpFilter] = useState<{ display: FastkoreFilterDisplay; folder?: string }>();
   const [readySession, setReadySession] = useState<FastkoreAuthentication | null>(null);
+  const resumedChat = useRef<ChatResume | undefined>(undefined);
+  const renewalRequested = useRef(false);
+  const rememberChat = useRef(() => {});
   const [hostSupportsScreenshot, setHostSupportsScreenshot] = useState(false);
   const [screenshotSlot, setScreenshotSlot] = useState<string>();
   const screenshotRequest = useRef<ScreenshotRequest | null>(null);
@@ -372,6 +376,8 @@ function App() {
   const isAdmin = user?.role === 'admin';
   const inFastkore = embedded || (authSource === 'fastkore' && !!webViewHost());
   const refreshDisabled = savingScale || pending;
+  const otherUnsavedInput = knowledgeDirty || personalDirty || Object.values(files).some(items => items.length)
+    || Object.entries(drafts).some(([slot, value]) => slot !== draftSlot && value.trim());
   const hasUnsavedInput = knowledgeDirty || personalDirty ||
     Object.values(drafts).some(value => value.trim()) || Object.values(files).some(items => items.length);
   const refreshPanel = useCallback(() => {
@@ -380,12 +386,15 @@ function App() {
   useEffect(() => {
     if (!inFastkore || !hasUnsavedInput) return;
     const warnBeforeReload = (event: BeforeUnloadEvent) => {
+      if (renewalRequested.current && !otherUnsavedInput) {
+        try { rememberChat.current(); return; } catch { /* Keep the warning if saving failed. */ }
+      }
       event.preventDefault();
       event.returnValue = '';
     };
     window.addEventListener('beforeunload', warnBeforeReload);
     return () => window.removeEventListener('beforeunload', warnBeforeReload);
-  }, [inFastkore, hasUnsavedInput]);
+  }, [inFastkore, hasUnsavedInput, otherUnsavedInput]);
   useEffect(() => {
     if (!inFastkore || !loggedIn || !user) return;
     const onRefreshKey = (event: KeyboardEvent) => {
@@ -468,11 +477,19 @@ function App() {
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#f2f4f7' : '#171717');
     if (inFastkore) document.documentElement.dataset.fastkoreTheme = theme;
   }, [theme, inFastkore]);
+  rememberChat.current = () => {
+    if (!inFastkore || !erpAuth || !user || erpAuth.browserSettings || webViewHost()?.platform !== 'android') return;
+    saveResume(sessionStorage, erpAuth, user.id, {
+      projectId, chatId, slot: draftSlot, text: draft, settings: chatDraftSettings,
+      contextKey: currentErpContext.current.key, linked: !!currentErpContext.current.active,
+    });
+  };
   const fail = (e: unknown) => {
     const err = e as Error;
     if (err.name === 'AbortError') return;
     setError(err.message);
     if (e instanceof ApiError && e.status === 401) {
+      try { rememberChat.current(); } catch { /* The expired session must still be closed. */ }
       if (inFastkore) webViewHost()?.postMessage({ type: 'fastkore.sso.required', version: 1, reason: 'session_expired' });
       clearLogin();
     }
@@ -515,12 +532,14 @@ function App() {
   }
   useEffect(() => () => { if (screenshotRequest.current) clearTimeout(screenshotRequest.current.timer); }, []);
   function clearLogin() {
+    renewalRequested.current = false;
+    resumedChat.current = undefined;
     setDraftSettings({});
     sourceRequest.current++; openedSource.current=''; setHistoryResults([]); setSourceTarget(undefined);
     finishScreenshotRequest(); setReadySession(null); setScreenshotPreview(undefined); setUnassignedChats([]);
     authEpoch++; browserSession = false; csrfToken = ''; sessionUserId = ''; sendAttempt.current = null; setErpAuth(null); currentErpContext.current = {}; autoOpenRelated.current = undefined; homeAutoOpenedAssistant.current = false; pendingHomeAssistant.current = false; setErpChatKey(undefined); setRelatedChats(undefined); setContextProblem(undefined); setAgentCatalog(undefined); setCatalog(null); setModelError(''); accessKey = ''; sessionStorage.removeItem('bridge-key'); localStorage.removeItem('bridge-project'); localStorage.removeItem('bridge-chat'); setLoggedIn(false); setUser(null); setStatus(null); setProjects([]); setChatLists({}); setOpenProjects({}); setShowAll({}); setSidebarOpen(false); setChat(null); setModelPreview(undefined); setDrafts({}); setFiles({}); setSpecialists({}); setSubscription(null); setPanel(null); setProjectId(''); setChatId(''); setDiagnostics(''); setPasswordInput('');
   }
-  function logout() { void action(async () => { await post('/api/auth/logout'); clearLogin(); }); }
+  function logout() { void action(async () => { await post('/api/auth/logout'); clearLogin(); forgetResume(sessionStorage); }); }
   useEffect(() => {
     let alive = true;
     const endpoint = embedded ? '/api/auth/me' : '/api/auth/browser-session';
@@ -528,6 +547,18 @@ function App() {
       if (!alive) return;
       if (value?.authentication?.source === 'fastkore') {
         clearLogin();
+        const resume = embedded && webViewHost()?.platform === 'android'
+          ? takeResume(sessionStorage, value.authentication, value.user.id) : undefined;
+        if (resume) {
+          resumedChat.current = resume;
+          renewalRequested.current = true;
+          selected.current = { projectId: resume.projectId, chatId: resume.chatId };
+          setProjectId(resume.projectId);
+          setChatId(resume.chatId);
+          setDrafts({ [resume.slot]: resume.text });
+          if (resume.settings) setDraftSettings({ [resume.projectId]: resume.settings });
+          if (resume.projectId === assistantProjectId) setAssistantExpanded(true);
+        }
         setErpFilter(undefined);
         setDesktopScale(value.interfaceScale ?? 100);
         browserSession = true; csrfToken = value.authentication.csrfToken; sessionUserId = value.user.id;
@@ -580,6 +611,18 @@ function App() {
         const key = snapshot && fastkoreChatContextKey(snapshot);
         const isHome = snapshot?.view === 'none';
         const previous = currentErpContext.current;
+        const resume = resumedChat.current;
+        if (snapshot && resume) {
+          resumedChat.current = undefined;
+          if (selected.current.projectId === resume.projectId && selected.current.chatId === resume.chatId &&
+              (!resume.linked || key === resume.contextKey)) {
+            currentErpContext.current = { snapshot, problem, key, active: resume.linked };
+            setErpChatKey(key);
+            setContextProblem(problem);
+            setContextVersion(++contextNavigation.current);
+            return;
+          }
+        }
         const unbound = !key && (snapshot?.chat_key === null || snapshot?.view === 'card' || !snapshot);
         const changed = unbound || key !== previous.key || (!key && snapshot?.view !== previous.snapshot?.view);
         const autoReturnFromHome = !isHome && changed && selected.current.projectId === assistantProjectId && homeAutoOpenedAssistant.current;
@@ -646,6 +689,30 @@ function App() {
     });
     setReadySession(erpAuth);
   }, [inFastkore, erpAuth, loggedIn, user?.id, theme, readySession]);
+  useEffect(() => {
+    const host = inFastkore ? webViewHost() : undefined;
+    if (host?.platform !== 'android' || !erpAuth || readySession !== erpAuth || erpAuth.browserSettings || !status) return;
+    if (status.fastkoreToolsStatus !== 'reauth') {
+      if (renewalRequested.current) forgetResume(sessionStorage);
+      renewalRequested.current = false;
+      return;
+    }
+    if (!status.toolPermissions?.reconnectReason || pending) return;
+    const save = () => rememberChat.current();
+    if (!renewalRequested.current) {
+      try {
+        save();
+        host.postMessage({ type: 'fastkore.sso.required', version: 1, reason: 'delegation_lost',
+          installation_id: erpAuth.installationId, fastkore_user_id: erpAuth.externalUserId });
+        renewalRequested.current = true;
+      } catch {
+        setError('Не удалось подготовить повторный вход в ERP. Сохраните черновик и откройте чат из Fastkore заново.');
+        return;
+      }
+    }
+    window.addEventListener('pagehide', save);
+    return () => window.removeEventListener('pagehide', save);
+  }, [inFastkore, erpAuth, readySession, !!status, status?.fastkoreToolsStatus, status?.toolPermissions?.reconnectReason, pending]);
   useEffect(() => { const restored = (event: PageTransitionEvent) => { if (event.persisted && browserSession) location.reload(); }; window.addEventListener('pageshow', restored); return () => window.removeEventListener('pageshow', restored); }, []);
   function navigateTo(project: string, conversation = '') {
     if (selected.current.projectId !== project || selected.current.chatId !== conversation) {
