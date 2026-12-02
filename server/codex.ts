@@ -9,6 +9,7 @@ import type { CliInfo, CodexLimits, LimitWindow, ModelCatalog, ModelOption, RunT
 import type { CodexTools, CodexToolResult } from './codex-tools.js';
 import { describeToolContext } from './tool-context.js';
 import { TurnUsage } from './turn-usage.js';
+import { quotaSnapshot } from './sol-quota.js';
 import { personalInstructionsTool } from '../shared/personal-instructions.js';
 import { chatImagesUnsupportedProvider } from './chat-images.js';
 
@@ -51,6 +52,7 @@ export interface CodexRunner { readonly isolated?: boolean; inspect(cliPath: str
 type RateWindow = { usedPercent?: number; windowDurationMins?: number | null; resetsAt?: number | null };
 type RateBucket = { limitId?: string | null; limitName?: string | null; primary?: RateWindow | null; secondary?: RateWindow | null };
 type RateResponse = {
+  accountId?: string | null;
   rateLimits?: RateBucket;
   rateLimitsByLimitId?: Record<string, RateBucket> | null;
   rateLimitResetCredits?: { availableCount?: number } | null;
@@ -237,8 +239,8 @@ export class CodexClient implements CodexRunner {
       return { models: [...models.values()], fetchedAt: new Date().toISOString(), source: 'codex' };
     } finally { await server.close(); }
   }
-  async readLimits(cliPath: string): Promise<CodexLimits | null> {
-    const server = this.appServer(cliPath);
+  private async readLimitResponse(cliPath: string, timeout?: number): Promise<RateResponse | null> {
+    const server = this.appServer(cliPath, false, timeout);
     try {
       for await (const line of server.lines) {
         if (line.length > 4_000_000) return null;
@@ -251,20 +253,27 @@ export class CodexClient implements CodexRunner {
           server.send({ id: 2, method: 'account/rateLimits/read' });
           continue;
         }
-        const result = message.result;
-        if (!result) return null;
-        const sources = Object.entries(result.rateLimitsByLimitId ?? {});
-        if (!sources.length && result.rateLimits) sources.push(['codex', result.rateLimits]);
-        const buckets = sources.flatMap(([id, bucket]) => {
-          const windows = [...rateWindow(bucket?.primary), ...rateWindow(bucket?.secondary)];
-          return windows.length ? [{ name: bucket?.limitName || (id === 'codex' ? 'Codex' : id), windows }] : [];
-        });
-        const resetsAvailable = result.rateLimitResetCredits?.availableCount ?? null;
-        return buckets.length || resetsAvailable !== null ? { buckets, resetsAvailable } : null;
+        return message.result ?? null;
       }
       await server.closed;
       return null;
     } finally { await server.close(); }
+  }
+  async readQuota(cliPath: string) {
+    const result = await this.readLimitResponse(cliPath, 4_000);
+    return quotaSnapshot(result?.accountId, result?.rateLimitsByLimitId?.codex ?? result?.rateLimits);
+  }
+  async readLimits(cliPath: string): Promise<CodexLimits | null> {
+    const result = await this.readLimitResponse(cliPath);
+    if (!result) return null;
+    const sources = Object.entries(result.rateLimitsByLimitId ?? {});
+    if (!sources.length && result.rateLimits) sources.push(['codex', result.rateLimits]);
+    const buckets = sources.flatMap(([id, bucket]) => {
+      const windows = [...rateWindow(bucket?.primary), ...rateWindow(bucket?.secondary)];
+      return windows.length ? [{ name: bucket?.limitName || (id === 'codex' ? 'Codex' : id), windows }] : [];
+    });
+    const resetsAvailable = result.rateLimitResetCredits?.availableCount ?? null;
+    return buckets.length || resetsAvailable !== null ? { buckets, resetsAvailable } : null;
   }
   async run(request: CodexRequest, onEvent: (event: CodexEvent) => Promise<void>, signal: AbortSignal, registerSteering?: RegisterSteering) {
     signal.throwIfAborted();

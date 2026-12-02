@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { QuotaJournal } from './sol-quota.js';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { chmod, lstat, realpath, unlink } from 'node:fs/promises';
@@ -56,6 +57,7 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
   const app = Fastify({ logger: false, bodyLimit: workerBodyLimit, ajv: { customOptions: { removeAdditional: false, coerceTypes: false } } });
   const active = new Map<AbortController, { accountId?: string; done: Promise<void> }>();
   let activeJobs = 0;
+  const quota = process.env.BRIDGE_SOL_QUOTA_LOG === '1' ? new QuotaJournal() : undefined;
   const activeSessions = new Set<string>();
   let lastLimit = defaultExecutionConcurrency();
   const consultations = new Map<string, { signal: AbortSignal; controller: AbortController; running: boolean; historyOnly?: boolean }>();
@@ -228,6 +230,8 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
     if (session) activeSessions.add(session);
     const runSignal = parent ? AbortSignal.any([controller.signal, parent.signal]) : controller.signal;
     let provider = 'Исполнитель модели';
+    let measurement: Awaited<ReturnType<QuotaJournal['begin']>> | undefined;
+    let completed = false;
     const { raw } = reply;
     raw.once('close', () => controller.abort());
     reply.hijack();
@@ -264,6 +268,11 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
       const nativeFiles = job.allowWrite && (lane === 'gigachat' || (lane === 'codex' || lane === 'glm') && job.allowCodeExecution === false);
       const office = jobOfficeTool(job.allowCodeExecution);
       const definitions = [...(toolDefinitions ?? []), ...(nativeOffice ? [office] : []), ...(nativeFiles ? [jobFilesTool] : [])];
+      if (quota && lane === 'codex') {
+        measurement = await quota.begin(job.model === 'gpt-6.2-sol' && executor instanceof CodexClient
+          ? () => executor.readQuota(cli) : undefined, !!(consultation || job.ephemeral), job.reasoningEffort);
+        runSignal.throwIfAborted();
+      }
       const result = await executor.run({ ...job,
         ...(definitions.length ? { tools: { definitions, async call(name: string, args: unknown, signal: AbortSignal) {
           if (nativeOffice && name === office.name) return runJobOffice(job, args, AbortSignal.any([signal, runSignal]), lane === 'gigachat');
@@ -289,12 +298,17 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
             stop.removeEventListener('abort', cancel); pendingTools.delete(id);
           }
         } } } : {}),
-      }, event => write({ event }), runSignal, !consultation && steeringKey ? steer => {
+      }, event => {
+        if (event.kind === 'usage' && event.usage) measurement?.usage(event.usage);
+        return write({ event });
+      }, runSignal, !consultation && steeringKey ? steer => {
         if (steer) steeringTurns.set(steeringKey, steer);
         else steeringTurns.delete(steeringKey);
         void write({ event: { kind: steer ? 'steer-ready' : 'steer-closed' } }).catch(() => {});
       } : undefined);
+      if (result.usage) measurement?.usage(result.usage);
       await write({ result });
+      completed = true;
     } catch (error) {
       if (error instanceof ExecutionAccountStopped || runSignal.reason instanceof ExecutionAccountStopped) {
         if (!raw.destroyed) raw.write(JSON.stringify({ accountStopped: true } satisfies WorkerMessage) + '\n');
@@ -305,6 +319,8 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
     } finally {
       if (!consultation && request.body.steeringKey) steeringTurns.delete(request.body.steeringKey);
       if (parent) parent.running = false;
+      // Continue tracking overlap until the fresh post-run snapshot arrives, without delaying delivery.
+      void measurement?.finish(completed ? 'completed' : runSignal.aborted ? 'cancelled' : 'failed');
       active.delete(controller);
       if (!parent) activeJobs--;
       if (session) activeSessions.delete(session);
