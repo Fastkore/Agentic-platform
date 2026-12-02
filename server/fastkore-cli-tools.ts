@@ -44,7 +44,8 @@ function selectFields(value: Record<string, unknown>, fields: string[]) {
 }
 
 const diagnostics = new Set(['success', 'exitCode', 'status', 'message', 'error', 'errors', 'warnings', 'agentContext', 'partial', 'partialResult',
-  'requested', 'count', 'failed', 'truncated', 'hasMore', 'nextCursor', 'changed', 'serverChanged', 'created', 'committed',
+  'requested', 'count', 'failed', 'truncated', 'hasMore', 'nextCursor', 'nextOffset', 'readScope', 'resultScope',
+  'lookupErrors', 'propertiesSelection', 'propertyDefinitions', 'changed', 'serverChanged', 'created', 'committed',
   'verificationPassed', 'auditError', 'instruction']);
 
 function keepDiagnostics(value: unknown): unknown {
@@ -69,6 +70,9 @@ export function formatFastkoreCliResult(result: FastkoreCliResult, command: stri
   const selected = success && fields ? selectFields({ data: result.data }, fields).data : result.data;
   const metadata = success && fields && record(result.data) ? keepDiagnostics(result.data) : undefined;
   const data = record(metadata) && record(selected) ? { ...selected, ...metadata } : metadata ?? selected;
+  if (record(data) && record(selected) && record(selected.data) && record(metadata) && record(metadata.data)) {
+    data.data = { ...selected.data, ...metadata.data };
+  }
   const text = JSON.stringify({ success, exitCode, partial, data });
   if (text.length <= responseLimitChars) return { success: success === true, text };
 

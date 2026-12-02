@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { CodexClient, type CodexEvent, type CodexRequest, type RegisterSteering } from './codex.js';
+import { compactGlmCli } from './glm-cli-tables.js';
 import type { CliInfo, CodexLimits, ModelCatalog, ModelOption } from '../shared/types.js';
 import { BridgeError } from './store.js';
 
@@ -148,10 +149,11 @@ export class GlmClient extends CodexClient {
       return Array.isArray(entry?.input_modalities) ? entry.input_modalities.includes('image') : selected === GLM_VISION_MODEL;
     };
     const tools = request.tools;
-    if (tools?.definitions.some(tool => tool.name === 'fastkore_cli_html_image' || tool.name === 'fastkore_read_attachment')) {
+    if (tools) {
       input = { ...input, tools: { ...tools, call: async (name, args, toolSignal) => {
         const result = await tools.call(name, args, toolSignal);
-        if (!result.imageUrl || await nativeImages()) return result;
+        if (!result.imageUrl) return compactGlmCli(name, args, result);
+        if (await nativeImages()) return result;
         try {
           const key = readGlmKey(this.glmHome);
           if (!key) throw new BridgeError('Сохраните ключ GLM Coding Plan для просмотра изображений.', 503);

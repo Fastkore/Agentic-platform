@@ -6,7 +6,7 @@ const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('codex mock 1.0'); process.exit(0); }
 if (args[0] === 'login') { console.error('Logged in using ChatGPT'); process.exit(0); }
 if (args.includes('app-server')) {
-  let steeringThread, htmlImageThread, localChat;
+  let steeringThread, htmlImageThread, localChat, instructions;
   for await (const line of createInterface({ input: process.stdin })) {
     const request = JSON.parse(line);
     if (request.method === 'initialize') console.log(JSON.stringify({ id: request.id, result: { userAgent: 'fake' } }));
@@ -20,12 +20,23 @@ if (args.includes('app-server')) {
       data: [{ id: 'test-a', model: 'test-a', displayName: 'Test Model A', isDefault: true }, { id: 'hidden', model: 'hidden', hidden: true }], nextCursor: 'next'
     } }));
     if (request.method === 'thread/start' || request.method === 'thread/resume') {
+      instructions = request.params.developerInstructions;
       localChat = request.params.sandbox && request.params.developerInstructions?.includes('my_instructions');
       console.log(JSON.stringify({ id: request.id, result: { thread: { id: request.params.threadId ?? '87db344a-98f3-42c8-bba8-c7d9f3dcff11' } } }));
     }
     if (request.method === 'turn/start') {
       const threadId = request.params.threadId;
       console.log(JSON.stringify({ id: request.id, result: { turn: { id: 'turn-1' } } }));
+      if (request.params.input[0].text === 'VERIFY_TURN_USAGE') {
+        const emit = (method, params) => console.log(JSON.stringify({method, params: {threadId, ...params}}));
+        const count = n => ({inputTokens: n * 100, cachedInputTokens: n * 80, outputTokens: n});
+        for (const [turnId, n] of [['old', 6], ['turn-1', 7], ['turn-1', 7], ['turn-1', 8]]) {
+          emit('thread/tokenUsage/updated', {turnId, tokenUsage: {total: count(n), last: count(1)}});
+        }
+        emit('item/completed', {item: {type: 'agentMessage', id: 'answer', text: JSON.stringify({args,instructions})}});
+        emit('turn/completed', {turn: {id: 'turn-1', status: 'completed'}});
+        continue;
+      }
       if (request.params.input[0].text === 'CAPACITY_BACKOFF') {
         process.stderr.write('WARN session_loop: codex_core::responses_retry: stream disconnected - retrying sampling request (1/5 in 345.978s)... ');
         setTimeout(() => process.stderr.write('sampling_error=Selected model is at capacity. Please try a different model.\n'), 20);

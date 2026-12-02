@@ -8,6 +8,7 @@ import { BridgeError, redact } from './store.js';
 import type { CliInfo, CodexLimits, LimitWindow, ModelCatalog, ModelOption, RunToolContext, Usage } from '../shared/types.js';
 import type { CodexTools, CodexToolResult } from './codex-tools.js';
 import { describeToolContext } from './tool-context.js';
+import { TurnUsage } from './turn-usage.js';
 import { personalInstructionsTool } from '../shared/personal-instructions.js';
 import { chatImagesUnsupportedProvider } from './chat-images.js';
 
@@ -320,12 +321,18 @@ export class CodexClient implements CodexRunner {
   private async runWithTools(request: CodexRequest, tools: CodexTools | undefined, onEvent: (event: CodexEvent) => Promise<void>, signal: AbortSignal, registerSteering?: RegisterSteering) {
     const writableWorker = this.mode === 'worker' && request.allowWrite;
     const config = writableWorker ? workerWriteConfig(request.workspace, request.allowCodeExecution) : [];
+    const longWait = this.provider === 'openai' && request.model === 'gpt-6.2-sol' && request.allowCodeExecution !== false;
+    if (longWait) config.push('-c', 'features.code_mode.default_exec_yield_time_ms=60000');
+    const developerInstructions = longWait ? [request.developerInstructions,
+      'Для обычных вызовов exec и wait задавай yield_time_ms 60000. Жди результата в исполнителе, избегай секундных опросов. Короткое ожидание допустимо для интерактивных задач или если требуется промежуточный результат.'
+    ].filter(Boolean).join('\n') : request.developerInstructions;
     if (request.allowCodeExecution === false) config.push(...disabledCodeConfig);
     const server = this.appServer(request.cliPath, true, 15 * 60_000, config);
     const abort = () => { void server.close(); };
     signal.addEventListener('abort', abort, { once: true });
     let sessionId = request.sessionId, turnId: string | undefined, response = '', usage: Usage | undefined;
     let toolCalls = 0;
+    const turnUsage = new TurnUsage(!!request.sessionId);
     const seenCalls = new Set<string>(), seenMessages = new Set<string>();
     const publicMessages = new Map<string, { text: string; streamed: boolean }>();
     let steerId = 100;
@@ -394,7 +401,7 @@ export class CodexClient implements CodexRunner {
         if (message.id === 1) {
           server.send({ method: 'initialized' });
           const local = this.mode === 'local';
-          const params = { cwd: request.workspace, model: request.model, developerInstructions: request.developerInstructions, approvalPolicy: 'never',
+          const params = { cwd: request.workspace, model: request.model, developerInstructions, approvalPolicy: 'never',
             sandbox: local ? (request.allowWrite ? 'workspace-write' : 'read-only') : undefined,
             config: { features: { shell_tool: writableWorker || (local && !request.consultation), shell_snapshot: false, apps: false, plugins: false, multi_agent: false, goals: false, ...(request.allowCodeExecution === false ? disabledCodeFeatures : {}) }, mcp_servers: {}, web_search: 'disabled' } };
           server.send(request.sessionId
@@ -430,10 +437,11 @@ export class CodexClient implements CodexRunner {
             response = [...publicMessages.values()].map(item => item.text).join('\n\n');
             await onEvent({ kind: streamed ? 'message-replace' : 'message', text: streamed ? response : item.text });
           }
-        } else if (message.method === 'thread/tokenUsage/updated' && message.params?.threadId === sessionId) {
-          const last = message.params.tokenUsage?.last;
-          if (last) {
-            usage = { inputTokens: Number(last.inputTokens) || 0, cachedInputTokens: Number(last.cachedInputTokens) || 0, outputTokens: Number(last.outputTokens) || 0 };
+        } else if (message.method === 'thread/tokenUsage/updated' && message.params?.threadId === sessionId &&
+          turnId && (!message.params.turnId || message.params.turnId === turnId)) {
+          const current = turnUsage.update(message.params.tokenUsage ?? {});
+          if (current) {
+            usage = current;
             await onEvent({ kind: 'usage', usage });
           }
         } else if (message.method === 'error' && message.params?.threadId === sessionId &&

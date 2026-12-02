@@ -1558,7 +1558,12 @@ function App() {
           {message.text && <button className="workspace-icon" aria-label="Копировать сообщение" title="Копировать сообщение" onClick={() => void copyItem(message.text, message.id)}>{copied === message.id ? <Check size={14} /> : <Copy size={14} />}</button>}
           <time dateTime={message.createdAt} title={[
             dateTooltip(message.createdAt, message.role === 'user' ? message.authorName ?? (message.authorId === user.id ? user.name : conversation.ownerName) : 'Codex'),
-            message.usage && 'Вход: ' + message.usage.inputTokens.toLocaleString('ru-RU') + ' · Выход: ' + message.usage.outputTokens.toLocaleString('ru-RU'),
+            message.usage && 'Вход: ' + message.usage.inputTokens.toLocaleString('ru-RU') +
+              ' · Кеш: ' + message.usage.cachedInputTokens.toLocaleString('ru-RU') +
+              (message.usage.cachedInputTokens <= message.usage.inputTokens
+                ? ' · Без кеша: ' + (message.usage.inputTokens - message.usage.cachedInputTokens).toLocaleString('ru-RU')
+                : ' (данные провайдера расходятся)') +
+              ' · Выход: ' + message.usage.outputTokens.toLocaleString('ru-RU'),
           ].filter(Boolean).join('\n')}>{shortDate(message.createdAt)}</time>
         </div>
       </article>)}
