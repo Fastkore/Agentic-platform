@@ -10,7 +10,8 @@ test('Android SSO resumes once, only for the same ERP identity and platform user
     getItem: () => raw, removeItem: () => { raw = ''; },
   } as unknown as Storage;
   const auth = { installationId: 'erp', externalUserId: 'alice', csrfToken: 'secret' } as FastkoreAuthentication;
-  const chat = { projectId: 'p', chatId: 'c', slot: 'c', text: 'Черновик', linked: false };
+  const chat = { projectId: 'p', chatId: 'c', slot: 'c', text: 'Черновик', linked: false,
+    otherDrafts: { second: 'Второй\nчерновик ', '': 'Новый чат' } };
   const save = () => saveResume(storage, auth, 'user', chat);
   save();
   assert.ok(!raw.includes('secret'));

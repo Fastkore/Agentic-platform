@@ -5,6 +5,7 @@ export interface ChatResume {
   chatId: string;
   slot: string;
   text: string;
+  otherDrafts?: Record<string, string>;
   contextKey?: string;
   linked: boolean;
   settings?: Partial<Pick<Chat, 'model' | 'reasoningEffort'>>;
@@ -29,6 +30,8 @@ export function takeResume(storage: Storage, auth: FastkoreAuthentication, userI
     const { owner, at, chat } = JSON.parse(raw);
     const age = Date.now() - at;
     if (owner === identity(auth, userId) && age >= 0 && age < lifetime &&
+        (chat.otherDrafts === undefined || (chat.otherDrafts && typeof chat.otherDrafts === 'object' &&
+          !Array.isArray(chat.otherDrafts) && Object.values(chat.otherDrafts).every(value => typeof value === 'string'))) &&
         [chat.projectId, chat.chatId, chat.slot, chat.text].every(value => typeof value === 'string')) return chat;
   } catch { /* Discard incomplete or obsolete state. */ }
 }

@@ -376,8 +376,7 @@ function App() {
   const isAdmin = user?.role === 'admin';
   const inFastkore = embedded || (authSource === 'fastkore' && !!webViewHost());
   const refreshDisabled = savingScale || pending;
-  const otherUnsavedInput = knowledgeDirty || personalDirty || Object.values(files).some(items => items.length)
-    || Object.entries(drafts).some(([slot, value]) => slot !== draftSlot && value.trim());
+  const otherUnsavedInput = knowledgeDirty || personalDirty || Object.values(files).some(items => items.length);
   const hasUnsavedInput = knowledgeDirty || personalDirty ||
     Object.values(drafts).some(value => value.trim()) || Object.values(files).some(items => items.length);
   const refreshPanel = useCallback(() => {
@@ -481,6 +480,7 @@ function App() {
     if (!inFastkore || !erpAuth || !user || erpAuth.browserSettings || webViewHost()?.platform !== 'android') return;
     saveResume(sessionStorage, erpAuth, user.id, {
       projectId, chatId, slot: draftSlot, text: draft, settings: chatDraftSettings,
+      otherDrafts: Object.fromEntries(Object.entries(drafts).filter(([slot, text]) => slot !== draftSlot && text.length)),
       contextKey: currentErpContext.current.key, linked: !!currentErpContext.current.active,
     });
   };
@@ -551,11 +551,10 @@ function App() {
           ? takeResume(sessionStorage, value.authentication, value.user.id) : undefined;
         if (resume) {
           resumedChat.current = resume;
-          renewalRequested.current = true;
           selected.current = { projectId: resume.projectId, chatId: resume.chatId };
           setProjectId(resume.projectId);
           setChatId(resume.chatId);
-          setDrafts({ [resume.slot]: resume.text });
+          setDrafts({ ...resume.otherDrafts, [resume.slot]: resume.text });
           if (resume.settings) setDraftSettings({ [resume.projectId]: resume.settings });
           if (resume.projectId === assistantProjectId) setAssistantExpanded(true);
         }
@@ -685,6 +684,7 @@ function App() {
     if (!host || !erpAuth || !loggedIn || !user || readySession === erpAuth) return;
     host.postMessage({
       type: 'fastkore.ready', version: 1, installation_id: erpAuth.installationId,
+      ...(host.platform === 'android' && { reports_delegation: true }),
       fastkore_user_id: erpAuth.externalUserId, theme,
     });
     setReadySession(erpAuth);
@@ -693,6 +693,10 @@ function App() {
     const host = inFastkore ? webViewHost() : undefined;
     if (host?.platform !== 'android' || !erpAuth || readySession !== erpAuth || erpAuth.browserSettings || !status) return;
     if (status.fastkoreToolsStatus !== 'reauth') {
+      if (status.fastkoreToolsStatus === 'ready' && !renewalRequested.current) {
+        host.postMessage({ type: 'fastkore.delegation.ready', version: 1,
+          installation_id: erpAuth.installationId, fastkore_user_id: erpAuth.externalUserId });
+      }
       if (renewalRequested.current) forgetResume(sessionStorage);
       renewalRequested.current = false;
       return;
