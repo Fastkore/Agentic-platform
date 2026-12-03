@@ -34,7 +34,7 @@ import { executionProviders, gigaChatScopes, type ExecutionProvider, type GigaCh
 import { canAccessProject, canRenameProject, canUseAssistant, creationRoles, projectRoleOptions, erpRoleCatalog, restoreErpRoles, erpRolePermissions, erpCredentialPermissions, erpFileWriteAllowed, internetCredentialPermissions, isErpReadOnly, erpReadOnlyMessage, fastkoreReadCommands } from './erp-roles.js';
 import { withInternetTools } from './internet-tools.js';
 import { withFastkoreCliDescription, type CodexTools } from './codex-tools.js';
-import { formatFastkoreCliResult, withFastkoreCliCommands } from './fastkore-cli-tools.js';
+import { formatFastkoreCliResult, isFormGroupPreview, withFastkoreCliCommands } from './fastkore-cli-tools.js';
 import { withFastkoreHtml } from './fastkore-html-tools.js';
 import { withFastkoreCardLinks } from './fastkore-card-links.js';
 import { executionConcurrencySchema } from './execution-concurrency.js';
@@ -295,7 +295,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
     if (!first.tools) return first;
     const tools: CodexTools = { definitions: first.tools.definitions, call: async (name, args, callSignal) => {
       const read = name === 'fastkore_cli_execute'
-        ? fastkoreReadCommands.has(String((args as { command?: string } | null)?.command))
+        ? fastkoreReadCommands.has(String((args as { command?: string } | null)?.command)) || isFormGroupPreview(args)
         : isReadOnlyMcpTool(name) || ['fastkore_cli_catalog', 'fastkore_cli_describe', 'fastkore_cli_command_describe',
           'fastkore_cli_html_show', 'fastkore_cli_html_image', 'fastkore_cli_card_link', 'fastkore_read_attachment'].includes(name);
       for (;;) {

@@ -6,6 +6,16 @@ import { defaultToolResponseChars, isFastkoreCliResponseLimit, maxFastkoreCliRes
 const maxFields = 64, maxFieldLength = 200;
 const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+
+// These options are rewritten by the CLI executor and can consume the next
+// argument even when it begins with "--".
+const cliFileOptions = new Set(['--file', '--out', '--spec', '--input', '--workspace', '--plan', '--journal', '--selection-load', '--context']);
+
+export function isFormGroupPreview(input: unknown) {
+  if (!record(input) || input.command !== 'form group create' || !Array.isArray(input.args)) return false;
+  const args = input.args;
+  return args.some((arg, index) => arg === '--dry-run' && !cliFileOptions.has(args[index - 1]));
+}
 function fieldPath(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > maxFieldLength || /[\u0000-\u001f]/.test(value)) return false;
   const parts = value.split('.');

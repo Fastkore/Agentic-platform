@@ -10,6 +10,7 @@ import { Workspace } from '../server/workspace.js';
 import { CodexClient, type CodexRequest, type CodexRunner } from '../server/codex.js';
 import { markErpDispatch } from '../server/run-recovery.js';
 import { FastkoreMcp } from '../server/fastkore-mcp.js';
+import { FastkoreCli } from '../server/fastkore-cli.js';
 import { createApp } from '../server/app.js';
 import { assistantName, assistantProjectId, type FastkoreRole } from '../shared/types.js';
 import { fastkorePrompt } from '../server/fastkore-prompt.js';
@@ -157,6 +158,52 @@ test('Android resumes one live model call across two SSO exchanges and stops on 
       await waitIdle(f.workspace);
       assert.equal(f.store.state.runs.find(r => r.id === id)?.status, 'cancelled', action);
       assert.equal(modelCalls, priorCalls, action);
+    }
+  } finally { await f.app.close(); }
+});
+
+test('a failed form group preview reaches the model while an uncertain write stops the Android run', async t => {
+  const socket = process.env.BRIDGE_FASTKORE_CLI_SOCKET;
+  process.env.BRIDGE_FASTKORE_CLI_SOCKET = 'test-runner';
+  t.after(() => {
+    if (socket === undefined) delete process.env.BRIDGE_FASTKORE_CLI_SOCKET;
+    else process.env.BRIDGE_FASTKORE_CLI_SOCKET = socket;
+  });
+  t.mock.method(FastkoreCli.prototype, 'checkTrust', async () => ({ htmlFields: false }));
+  t.mock.method(FastkoreCli.prototype, 'run', async () => {
+    markErpDispatch();
+    return { success: false, exitCode: 1, data: { message: 'Invalid form spec' } };
+  });
+
+  let cliArgs: string[] = [];
+  const f = await fixture(async (input, _events, signal) => {
+    assert.ok(input.tools);
+    const result = await input.tools.call('fastkore_cli_execute', { command: 'form group create', args: cliArgs }, signal);
+    signal.throwIfAborted();
+    assert.equal(result.success, false);
+    assert.match(result.text, /Invalid form spec/);
+    return { sessionId: randomUUID(), response: 'Получил ошибку проверки формы.' };
+  }, true);
+  try {
+    const role = { id: randomUUID(), name: 'Сотрудник' }, external = randomUUID();
+    const user = await f.enter('Анна', external, [role]);
+    await f.setRoleAssistant(user.projectRoles[0].installationId, role.id, true);
+    const { cookie } = await f.enter('Анна', external, [role]);
+    const chat = (await f.req('POST', '/api/assistant/chats', cookie, {})).json();
+    const window = { 'x-fastkore-window': randomUUID() };
+    for (const [args, expected] of [
+      [['--spec', 'group.json', '--json', '--dry-run'], 'complete'],
+      [['--spec', 'group.json'], 'cancelled'],
+      [['--spec', '--dry-run'], 'cancelled'],
+      [['--spec', 'group.json', '--dry-run=false'], 'cancelled'],
+    ] as const) {
+      cliArgs = [...args];
+      const response = await f.req('POST', '/api/assistant/chats/' + chat.id + '/messages', cookie, { text: 'Изменить форму' }, window);
+      assert.equal(response.statusCode, 202, response.body);
+      await waitIdle(f.workspace);
+      const run = f.store.state.runs.find(r => r.id === response.json().id);
+      assert.equal(run?.status, expected, JSON.stringify({ args, error: run?.error }));
+      if (expected === 'cancelled') assert.match(run?.error ?? '', /Проверьте результат операции/);
     }
   } finally { await f.app.close(); }
 });
