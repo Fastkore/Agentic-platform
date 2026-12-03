@@ -6,6 +6,7 @@ import { networkInterfaces } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Workspace } from './workspace.js';
+import { erpInvocation } from './run-recovery.js';
 import { BridgeError } from './store.js';
 import { previewUserAccess } from './access-preview.js';
 import type { PreviewSelection } from '../shared/access-preview.js';
@@ -25,14 +26,14 @@ import { fastkoreChatTitle, fastkoreExecutionContext, parseFastkoreContext } fro
 import { canReadChatAttachment, chatFileEntries } from '../shared/chat-attachments.js';
 import { ConversationSearch } from './conversation-search.js';
 import { chatBinding, fastkoreChatSessionMatches, matchesFastkoreChat, migrateFastkoreChatBindings, parentFastkoreChatBindings } from './fastkore-chat.js';
-import { FastkoreMcp } from './fastkore-mcp.js';
+import { FastkoreMcp, isReadOnlyMcpTool } from './fastkore-mcp.js';
 import { FastkoreCli, type FastkoreCliTiming } from './fastkore-cli.js';
 import { elapsedMs } from './run-timing.js';
 import { RemoteCodexRunner } from './codex-remote.js';
 import { executionProviders, gigaChatScopes, type ExecutionProvider, type GigaChatScope } from '../shared/execution-accounts.js';
 import { canAccessProject, canRenameProject, canUseAssistant, creationRoles, projectRoleOptions, erpRoleCatalog, restoreErpRoles, erpRolePermissions, erpCredentialPermissions, erpFileWriteAllowed, internetCredentialPermissions, isErpReadOnly, erpReadOnlyMessage, fastkoreReadCommands } from './erp-roles.js';
 import { withInternetTools } from './internet-tools.js';
-import { withFastkoreCliDescription } from './codex-tools.js';
+import { withFastkoreCliDescription, type CodexTools } from './codex-tools.js';
 import { formatFastkoreCliResult, withFastkoreCliCommands } from './fastkore-cli-tools.js';
 import { withFastkoreHtml } from './fastkore-html-tools.js';
 import { withFastkoreCardLinks } from './fastkore-card-links.js';
@@ -111,7 +112,14 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   if (!ssoKey && process.env.BRIDGE_SSO_CONFIG) throw new Error('Обновите конфигурацию Fastkore до ТЗ 1.1 и задайте BRIDGE_SSO_KEY_FILE.');
   if (ssoKey && (!publicOrigin || !trustedProxies.length || (!workspace.isolatedCodex && process.env.BRIDGE_EXECUTION !== 'disabled'))) throw new Error('Fastkore SSO требует HTTPS origin, доверенный proxy и изолированный исполнитель либо отключённое выполнение.');
   const access = new Access(workspace), sso = ssoKey && new FastkoreSso(workspace.store, ssoKey, publicOrigin!, options.ticketValidator, options.pairingClient);
-  const fastkoreMcp = sso ? new FastkoreMcp(sso, (id, reason) => access.forgetErpDelegation(id, reason)) : undefined;
+  const recoveryWindow = (request: FastifyRequest) => {
+    const value = request.headers['x-fastkore-window'];
+    return typeof value === 'string' && /^[a-zA-Z0-9-]{32,64}$/.test(value) ? createHash('sha256').update(value).digest('hex') : undefined;
+  };
+  const fastkoreMcp = sso ? new FastkoreMcp(sso, (id, reason) => {
+    if (reason === 'mcp_token_denied' || reason === 'cli_ticket_denied' || reason === 'expired') workspace.pauseErpRuns(id, erpInvocation.getStore()?.runId);
+    return access.forgetErpDelegation(id, reason);
+  }) : undefined;
   const cliSocket = process.env.BRIDGE_FASTKORE_CLI_SOCKET;
   const fastkoreCli = cliSocket ? new FastkoreCli(cliSocket) : undefined;
   function cliConfigurationProblem(binding?: { cliEnabled?: boolean }) {
@@ -170,7 +178,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
           delegationReason: session.expiresAt && Date.parse(session.expiresAt) <= Date.now() ? 'session_expired' : reason } });
     }).catch(() => console.error(JSON.stringify({ event: 'erp.delegation.audit_failed', sessionId: session.id })));
   };
-  workspace.prepareFastkoreTools = async (credentialId, context, authorize, signal, run, options) => {
+  const prepareErpTools: NonNullable<Workspace['prepareFastkoreTools']> = async (credentialId, context, authorize, signal, run, options) => {
     if (!sso || !fastkoreMcp) return {};
     const forceReadOnly = options?.forceReadOnly === true;
     const session = () => {
@@ -262,6 +270,56 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
         return fastkoreCli.navigationServer(callSignal);
       }, () => { current(); }) : tools;
     return { tools: navigationTools, problem: problems() };
+  };
+  workspace.prepareFastkoreTools = async (credentialId, context, authorize, signal, run, options) => {
+    const job = run && workspace.store.state.jobs?.find(item => item.runId === run.id);
+    const prepare = (id: string) => prepareErpTools(id, context, authorize, signal, run, options);
+    if (!job?.recoveryWindow || !run) return prepare(credentialId);
+    let bound = credentialId;
+    let catalog = prepare(bound);
+    const currentCatalog = async () => {
+      for (;;) {
+        await workspace.recovery.wait(run.id, signal);
+        authorize();
+        if (job.credentialId !== bound) {
+          bound = job.credentialId!;
+          catalog = prepare(bound);
+        }
+        const version = bound;
+        const prepared = await catalog;
+        await workspace.recovery.wait(run.id, signal);
+        if (version === job.credentialId) return prepared;
+      }
+    };
+    const first = await currentCatalog();
+    if (!first.tools) return first;
+    const tools: CodexTools = { definitions: first.tools.definitions, call: async (name, args, callSignal) => {
+      const read = name === 'fastkore_cli_execute'
+        ? fastkoreReadCommands.has(String((args as { command?: string } | null)?.command))
+        : isReadOnlyMcpTool(name) || ['fastkore_cli_catalog', 'fastkore_cli_describe', 'fastkore_cli_command_describe',
+          'fastkore_cli_html_show', 'fastkore_cli_html_image', 'fastkore_cli_card_link', 'fastkore_read_attachment'].includes(name);
+      for (;;) {
+        const current = await currentCatalog();
+        callSignal.throwIfAborted();
+        authorize();
+        if (!current.tools?.definitions.some(tool => tool.name === name)) return { success: false, text: 'Инструмент недоступен в текущей сессии ERP.' };
+        const dispatched = bound;
+        const invocation = { runId: run.id, sent: false };
+        const handlers = current.tools;
+        const result = await erpInvocation.run(invocation, () => handlers.call(name, args, callSignal)).catch(error => {
+          if (invocation.sent && !read) workspace.stopForErpReview(run.id);
+          throw error;
+        });
+        if (invocation.sent && !read && !result.success) {
+          workspace.stopForErpReview(run.id);
+          return result;
+        }
+        await workspace.recovery.wait(run.id, callSignal);
+        authorize();
+        if (result.success || dispatched === job.credentialId) return result;
+      }
+    } };
+    return { ...first, tools };
   };
   migrateFastkoreChatBindings(workspace.store.state);
   if (sso) {
@@ -418,12 +476,15 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
       reply.code(code).type('text/html; charset=utf-8').send(ssoPage(theme));
     } else reply.code(code).send({ error: message });
   });
-  app.get<{ Querystring: { theme?: string } }>(ssoStart, { exposeHeadRoute: false }, (request, reply) => {
+  app.get<{ Querystring: { theme?: string; recovery_id?: string } }>(ssoStart, { exposeHeadRoute: false }, (request, reply) => {
     // A malformed or duplicate preparation cookie can be replaced with a fresh attempt.
     let previous = '';
     try { previous = cookieToken(request.headers.cookie, startCookie); } catch { /* start over */ }
     const theme = normalizeTheme(request.query.theme);
-    const { cookie, challenge } = configuredSso().start(theme, previous);
+    const recoveryId = request.query.recovery_id;
+    if (recoveryId !== undefined && !/^[A-Za-z0-9_-]{43}$/.test(recoveryId)) throw new BridgeError('Недопустимый идентификатор восстановления.');
+    const { cookie, challenge } = configuredSso().start(theme, previous, recoveryId);
+    if (recoveryId) workspace.recovery.bind(recoveryId, access.authenticate(cookieToken(request.headers.cookie)).credential, challenge);
     return reply.header('Set-Cookie', setStartCookie(cookie)).type('text/html; charset=utf-8').send(ssoPage(theme, challenge));
   });
   app.get('/auth/fastkore/challenge.js', (_request, reply) => reply.type('text/javascript; charset=utf-8').send(
@@ -453,8 +514,10 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
       const { installation_id, ticket, login_challenge } = request.body;
       const previous = cookieToken(request.headers.cookie);
       const sso = configuredSso();
-      const { identity, theme, recheck } = await sso.exchange({ installation_id, ticket, login_challenge }, cookieToken(request.headers.cookie, startCookie));
-      const issued = await access.fastkoreLogin(identity, previous, recheck, (credential, delegation) => sso.sealDelegation(credential, delegation));
+      const { identity, theme, recoveryId, recheck } = await sso.exchange({ installation_id, ticket, login_challenge }, cookieToken(request.headers.cookie, startCookie));
+      const issued = await access.fastkoreLogin(identity, previous, recheck, (credential, delegation) => sso.sealDelegation(credential, delegation),
+        previous => recoveryId ? workspace.recovery.match(recoveryId, previous.id, login_challenge) : undefined);
+      if (issued.recoveredRun) workspace.finishRecovery(issued.recoveredRun);
       const maxAge = Math.max(0, Math.floor((Date.parse(issued.expiresAt!) - Date.now()) / 1000));
       return reply.header('Set-Cookie', [setStartCookie('', 0), setSessionCookie(issued.token, maxAge)]).code(303).header('Location', '/?embedded=fastkore&theme=' + theme).send();
     } finally { logins--; }
@@ -879,6 +942,8 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
       } catch { return false; }
     };
     const activeRuns = workspace.activeRuns.filter(visibleRun);
+    const windowId = recoveryWindow(request);
+    const recoveryId = activeRuns.map(run => workspace.recovery.offer(run.id, credential.id, windowId)).find(Boolean);
     const activeRun = activeRuns[0] ?? null;
     const queuedRuns = workspace.queuedRuns.flatMap(run => {
       if (!visibleRun(run)) return [];
@@ -912,7 +977,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
       addresses: publicOrigin ? [publicOrigin] : addresses(port, lan), port, lan, executionDisabled: workspace.executionDisabled,
       requestReviewConfigured: !!workspace.store.requestReviews.config().instruction,
       dictationAvailable: !!transcribeDictation, dictationEnabled: dictationEnabled(),
-      fastkoreToolsStatus, toolPermissions,
+      fastkoreToolsStatus, toolPermissions, recoveryId, recoveryInOtherWindow: !recoveryId && workspace.recovery.waitingFor(credential.id) || undefined,
       storageWarning: u.role === 'admin' ? workspace.store.warning : undefined,
       fileStorage: manageSettings ? workspace.fileStorageStatus : undefined };
   });
@@ -998,7 +1063,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   }, request => workspace.changeFileStorage(request.body.provider, () => { settingsAdmin(request); }));
   app.get('/api/diagnostics', async request => { admin(request); return { text: (await readFile(path.join(workspace.store.root, 'diagnostics.log'), 'utf8').catch(() => '')).slice(-12_000) }; });
   workspace.prepareInternetTools = (other, credentialId, authorize) => withInternetTools(other,
-    () => { authorize(); return internetCredentialPermissions(workspace.store.state, access.authenticateCredential(credentialId).credential); },
+    () => { authorize(); return internetCredentialPermissions(workspace.store.state, access.authenticateCredential(credentialId()).credential); },
     authorize, (query, signal) => accountWorker ? accountWorker.searchInternet(query, signal)
       : Promise.resolve({ success: false, text: 'Интернет-поиск требует отдельного исполнителя.' }));
   const accountAccess = (request: FastifyRequest, changing = false) => {
@@ -1416,7 +1481,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
       }
     }
     const snapshot = parsed ?? undefined;
-    const run = await workspace.send(request.params.projectId, request.params.chatId, text, request.body.attachmentIds ?? [], request.body.clientRequestId ? `${user(request).id}:${request.body.clientRequestId}` : undefined, request.body.model, check, { id: user(request).id, name: user(request).name, credentialId: principal(request).credential.id }, snapshot, request.body.recommendedSpecialistId, request.body.requiredSpecialistId);
+    const run = await workspace.send(request.params.projectId, request.params.chatId, text, request.body.attachmentIds ?? [], request.body.clientRequestId ? `${user(request).id}:${request.body.clientRequestId}` : undefined, request.body.model, check, { id: user(request).id, name: user(request).name, credentialId: principal(request).credential.id, recoveryWindow: recoveryWindow(request) }, snapshot, request.body.recommendedSpecialistId, request.body.requiredSpecialistId);
     return reply.code(202).header('Location', `/api/runs/${run.id}`).send(run);
   });
   app.post<{ Params: { projectId: string } }>('/api/projects/:projectId/attachments', async (request, reply) => {
@@ -1602,7 +1667,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
     const snapshot = parsed ?? undefined;
     const run = await workspace.send(assistantProjectId, request.params.chatId, text, request.body.attachmentIds ?? [],
       request.body.clientRequestId ? `${p.user.id}:${request.body.clientRequestId}` : undefined,
-      request.body.model, check, { id: p.user.id, name: p.user.name, credentialId: p.credential.id }, snapshot);
+      request.body.model, check, { id: p.user.id, name: p.user.name, credentialId: p.credential.id, recoveryWindow: recoveryWindow(request) }, snapshot);
     return reply.code(202).header('Location', `/api/runs/${run.id}`).send(run);
   });
   app.get<{ Params: { runId: string } }>('/api/runs/:runId', async request => requestRun(request));

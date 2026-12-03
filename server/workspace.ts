@@ -18,6 +18,7 @@ import { RequestReviews } from './request-review.js';
 import { agentContext, SOURCE_TRUST_INSTRUCTIONS } from './agent-context.js';
 import { DEFAULT_AGENT_INSTRUCTIONS } from '../shared/agent-instructions.js';
 import type { CodexTools } from './codex-tools.js';
+import { RunRecovery } from './run-recovery.js';
 import { Store, BridgeError, redact } from './store.js';
 import { ExecutionAccountStopped, type CodexRunner, type SteerTurn, discoverCli, missingNativeSession } from './codex.js';
 import { attachmentName, buildContext, documentPreview, projectFilePath, publicProjectFile } from './documents.js';
@@ -28,7 +29,7 @@ import { FreecadJob } from './freecad.js';
 import { CorporateAccess, projectChatGrantId } from './corporate.js';
 import type { RunLibraryScope } from './library/policy.js';
 import type { Principal } from './access.js';
-import { canAccessProject, canUseAssistant, roleAllowsCodeExecution, erpFileWriteAllowed, erpRolePermissions, erpRolesForUser, isErpReadOnly, projectAllowsRoles } from './erp-roles.js';
+import { canAccessProject, canUseAssistant, roleAllowsCodeExecution, erpCredentialPermissions, erpFileWriteAllowed, erpRolePermissions, erpRolesForUser, isErpReadOnly, projectAllowsRoles } from './erp-roles.js';
 import { KnowledgeBase } from './knowledge.js';
 import { withKnowledge } from './knowledge-tools.js';
 import { canEditInstructionsFromChat, personalInstructionRequest, personalPrompt, personalToolInstructions, sharedPersonalToolInstructions, withPersonalInstructions } from './personal-instructions.js';
@@ -171,6 +172,56 @@ function addUsage(first?: Usage, second?: Usage): Usage | undefined {
 }
 
 export class Workspace {
+  readonly recovery = new RunRecovery();
+  private readonly recoveryRights = new WeakMap<Job, { cli: boolean; mcp: boolean; readOnly: boolean }>();
+
+  pauseErpRuns(credentialId: string, originatingRun?: string) {
+    for (const job of this.store.state.jobs ?? []) {
+      if (originatingRun && job.runId !== originatingRun) continue;
+      const entry = this.active.get(job.runId);
+      if (entry && job.recoveryWindow && job.credentialId === credentialId && entry.run.status === 'running' && !this.recovery.isWaiting(job.runId)) {
+        entry.run.progress = 'Ожидаем повторный вход в Fastkore';
+        this.recovery.pause(job.runId, credentialId, job.recoveryWindow, () => {
+          entry.run.error = 'Время восстановления доступа к ERP истекло.';
+          entry.cancel.abort();
+        });
+        this.store.recordAudit({ actorId: job.authorId!, targetId: job.runId, action: 'erp.run.paused',
+          details: { runId: job.runId, sessionId: credentialId } });
+      }
+    }
+  }
+
+  stopForErpReview(runId: string) {
+    const entry = this.active.get(runId);
+    if (entry) {
+      entry.run.error = 'Проверьте результат операции в ERP перед повторной отправкой.';
+      entry.cancel.abort();
+    }
+  }
+
+  finishRecovery(runId: string) {
+    const entry = this.active.get(runId);
+    const job = this.store.state.jobs?.find(item => item.runId === runId);
+    if (entry && job) {
+      try {
+        this.checkJob(job, entry.run);
+        entry.run.progress = 'Доступ к ERP восстановлен';
+        this.store.recordAudit({ actorId: job.authorId!, targetId: runId, action: 'erp.run.resumed',
+          details: { runId, sessionId: job.credentialId } });
+      } catch { entry.cancel.abort(); }
+    }
+    this.recovery.finish(runId);
+  }
+
+  private guardedTools(job: Job, run: Run, tools?: CodexTools): CodexTools | undefined {
+    if (!tools || !job.recoveryWindow) return tools;
+    return { definitions: tools.definitions, call: async (name, args, signal) => {
+      await this.recovery.wait(run.id, signal);
+      this.active.get(run.id)?.cancel.signal.throwIfAborted();
+      this.checkJob(job, run);
+      return tools.call(name, args, signal);
+    } };
+  }
   readonly requestReviews: RequestReviews;
   private knowledgeBase?: KnowledgeBase;
   get knowledge() { return this.knowledgeBase ??= new KnowledgeBase(this.store.root); }
@@ -235,7 +286,7 @@ export class Workspace {
     finally { this.indexWork=undefined; }
   }
   prepareFastkoreTools?: (credentialId: string, context: FastkoreContext | undefined, authorize: () => void, signal: AbortSignal, run?: Run, options?: { forceReadOnly?: boolean }) => Promise<{ tools?: CodexTools; problem?: string }>;
-  prepareInternetTools?: (other: CodexTools | undefined, credentialId: string, authorize: () => void) => CodexTools | undefined;
+  prepareInternetTools?: (other: CodexTools | undefined, credentialId: () => string, authorize: () => void) => CodexTools | undefined;
   cli: CliInfo | null = null;
   // Runs execute in parallel lanes: one concurrent run per executor provider, keyed by run id.
   private active = new Map<string, { run: Run; accountId?: string; cancel: AbortController; task: Promise<void> }>();
@@ -1277,7 +1328,7 @@ export class Workspace {
     if (!executionConnected(info)) throw new BridgeError(info.authentication === 'api-key' ? 'Обнаружен API-ключ. Запрос заблокирован: выполните вход Codex через ChatGPT.' : 'Нужен подтверждённый вход на исполнителе модели.');
     return { cliPath: this.isolatedCodex ? 'codex-worker' : info.path, info };
   }
-  async send(projectId: string, chatId: string, text: string, attachmentIds: string[], clientRequestId?: string, model?: string, authorize?: () => void, author?: { id: string; name: string; credentialId?: string }, fastkoreContext?: FastkoreContext, recommendedSpecialistId?: string, requiredSpecialistId?: string) {
+  async send(projectId: string, chatId: string, text: string, attachmentIds: string[], clientRequestId?: string, model?: string, authorize?: () => void, author?: { id: string; name: string; credentialId?: string; recoveryWindow?: string }, fastkoreContext?: FastkoreContext, recommendedSpecialistId?: string, requiredSpecialistId?: string) {
     this.executionAllowed();
     const context = fastkoreContext && structuredClone(fastkoreContext);
     let executionProvider: CliInfo['provider'];
@@ -1336,7 +1387,7 @@ export class Workspace {
         profileRevision: profile.revision, status: 'queued', progress: 'Ожидает выполнения', createdAt: new Date().toISOString(), clientRequestId, requestHash: hash, model: resolvedModel || undefined,
         reasoningEffort: modelEffort(resolvedModel) ?? chat.reasoningEffort ?? (profile.model ? profile.reasoningEffort : undefined) ?? this.store.state.settings.reasoningEffort ?? 'high' };
       run.executionProvider = provider;
-      const job: Job = { runId: run.id, kind: 'chat', text, attachmentIds, authorId: author?.id, credentialId: author?.credentialId,
+      const job: Job = { runId: run.id, kind: 'chat', text, attachmentIds, recoveryWindow: author?.recoveryWindow, authorId: author?.id, credentialId: author?.credentialId,
         scope: this.corporate.scope(actor, profile, project),
         fastkoreContext: context,
         specialistScope: this.specialistScope(specialists), recommendedSpecialistId, requiredSpecialistId, specialistName: selected?.name };
@@ -1398,6 +1449,14 @@ export class Workspace {
       if (!actor) throw new BridgeError('Доступ к заданию отозван.', 403);
       const credential = this.projectCredential(actor.id, job.credentialId);
       if (job.credentialId && !credential) throw new BridgeError('Сеанс или ключ задания отозван.', 403);
+      const admitted = this.recoveryRights.get(job);
+      if (admitted && credential) {
+        const allowed = erpCredentialPermissions(this.store.state, credential);
+        if ((admitted.cli && !allowed.cli) || (admitted.mcp && !allowed.mcp) ||
+            (!admitted.readOnly && isErpReadOnly(this.store.state, credential))) {
+          throw new BridgeError('Права на инструменты ERP изменились.', 403);
+        }
+      }
       if (job.roleCodeExecution && !roleAllowsCodeExecution(this.store.state, credential)) throw new BridgeError('Исполнение кода отключено разрешениями роли.', 403);
       if (job.fileWrite && credential?.source === 'fastkore' && !erpFileWriteAllowed(this.store.state, credential)) {
         throw new BridgeError('Запись файлов отключена разрешениями роли.', 403);
@@ -1445,7 +1504,7 @@ export class Workspace {
       }
       const baseTools = sourceTools?.tools ?? referenceTools;
       const consultationTools = !source?.closed && this.isolatedCodex && job.credentialId && this.prepareInternetTools
-        ? this.prepareInternetTools(baseTools, job.credentialId, authorize) : baseTools;
+        ? this.prepareInternetTools(baseTools, () => job.credentialId!, authorize) : baseTools;
       const canReadAttachments = allowedTools.includes('chat-files');
       const excerpts = attachments.length && canReadAttachments ? await this.attachmentExcerpts(project, attachments, signal) : '';
       const imageUrls = canReadAttachments && supportsChatImages(provider) ? images : undefined;
@@ -1465,7 +1524,7 @@ export class Workspace {
         this.isolatedCodex && 'Справочные данные базы знаний\n' + this.knowledge.context().text,
         excerpts && '<local_document_context>\n' + excerpts + '\n</local_document_context>', 'Время запроса UTC: ' + run.createdAt, 'Подзадача от основного агента\n' + task].filter(Boolean).join('\n\n');
       authorize();
-      const result = await this.runModel({ cliPath, workspace: project.directory, prompt, imageUrls, imageQuestion, developerInstructions, tools: consultationTools,
+      const result = await this.runModel({ cliPath, workspace: project.directory, prompt, imageUrls, imageQuestion, developerInstructions, allowRunRecovery: job.recoveryWindow ? true : undefined, tools: this.guardedTools(job, run, consultationTools),
         allowWrite: false, consultation: !standalone, ephemeral: true, executionConcurrency: this.executionConcurrency, model, reasoningEffort: modelEffort(model) ?? (profile.model ? profile.reasoningEffort : undefined) ?? run.reasoningEffort,
       }, async () => {}, signal);
       authorize();
@@ -1486,6 +1545,10 @@ export class Workspace {
     try {
       if (!job) throw new BridgeError('Не найдено сохранённое содержимое задания.', 500);
       this.executionAllowed();
+      const owner = job.recoveryWindow && job.authorId && this.projectCredential(job.authorId, job.credentialId);
+      if (owner && owner.source === 'fastkore') this.recoveryRights.set(job, {
+        ...erpCredentialPermissions(this.store.state, owner), readOnly: isErpReadOnly(this.store.state, owner),
+      });
       this.checkJob(job, run);
       run.status = 'running'; run.startedAt = new Date().toISOString(); run.progress = 'Проверяем подключение Codex…';
       const timing = run.timing = { queueMs: Math.max(0, Date.parse(run.startedAt) - Date.parse(run.createdAt)), tools: {} } as NonNullable<Run['timing']>;
@@ -1512,7 +1575,11 @@ export class Workspace {
       if (error instanceof ExecutionAccountStopped) cancel.abort(error);
       run.status = cancel.signal.aborted ? 'cancelled' : 'error';
       run.response = undefined;
-      run.error = revoked ? 'Доступ к заданию отозван.' : cancel.signal.reason instanceof ExecutionAccountStopped ? cancel.signal.reason.message : cancel.signal.aborted ? undefined : redact((error as Error).message);
+      run.error = revoked ? 'Доступ к заданию отозван.' : cancel.signal.reason instanceof ExecutionAccountStopped ? cancel.signal.reason.message : cancel.signal.aborted ? run.error : redact((error as Error).message);
+      if (this.recovery.isWaiting(run.id) || run.error === 'Время восстановления доступа к ERP истекло.') {
+        this.store.recordAudit({ actorId: job?.authorId ?? 'system', targetId: run.id, action: 'erp.run.recovery_stopped',
+          details: { runId: run.id, sessionId: job?.credentialId } });
+      }
       run.progress = revoked ? 'Доступ отозван' : cancel.signal.aborted ? 'Задание остановлено' : 'Ошибка выполнения';
       if (run.projectId && run.chatId) {
         const chat = this.chatIn(run.projectId, run.chatId);
@@ -1526,6 +1593,7 @@ export class Workspace {
         }
       }
     } finally {
+      this.recovery.finish(run.id);
       clearInterval(revocation); run.completedAt = new Date().toISOString();
       run.tool = undefined;
       run.toolContext = undefined;
@@ -1661,7 +1729,7 @@ export class Workspace {
         const q=(args as {query?:unknown}|null)?.query;
         if(typeof q!=='string' || !q.trim() || q.length>320) return {success:false,text:'Укажите тему поиска.'};
         const query = historyTopic.slice(0,320);
-        const hits=search.search(principal(credentialId),query,fastkoreContext,{projectId:project.id,chat},run.id);
+        const hits=search.search(principal(job.credentialId!),query,fastkoreContext,{projectId:project.id,chat},run.id);
         // Only protected references travel back to the chat. The transient reader cannot write to ERP.
         const evidence=hits;
         historyReferences={refs:evidence.map(({chatId,messageId,contextIds})=>({chatId,messageId,contextIds,query}))};
@@ -1690,7 +1758,7 @@ export class Workspace {
       authorize: () => { this.checkJob(job, run); this.corporate.profile(actor, profile.id, project); } }) : undefined;
     const knowledgeTools = projectSourceTools?.tools ?? knowledgeTools0;
     const internetTools = !closedSourceRun && this.isolatedCodex && job.credentialId && this.prepareInternetTools
-      ? this.prepareInternetTools(knowledgeTools, job.credentialId, () => this.checkJob(job, run)) : knowledgeTools;
+      ? this.prepareInternetTools(knowledgeTools, () => job.credentialId!, () => this.checkJob(job, run)) : knowledgeTools;
     const shared = chat.visibility === 'project';
     const personalUserId = actor && job.credentialId && actor.id === chat.ownerId && !shared ? actor.id : undefined;
     const roleId = actor && this.corporate.role(actor)?.id;
@@ -2000,7 +2068,7 @@ export class Workspace {
           details: { chatId: chat.id, runId: run.id, objectIds: { projectId: project.id, source: activity.source } } });
         codeEvents.add(key);
       };
-      const attempt = (input:string) => this.runModel({ allowCodeExecution: job.roleCodeExecution ? true : undefined, expectedAccountId: executionAccountId?.split(':')[0], cliPath, workspace: project.directory, prompt:input, imageUrls, imageQuestion, developerInstructions, tools: cad?.withTools(tools, allowCodeExecution) ?? tools, sessionId: chat.sessionId, sessionSlot: chat.id,
+      const attempt = (input:string) => this.runModel({ allowRunRecovery: job.recoveryWindow ? true : undefined, allowCodeExecution: job.roleCodeExecution ? true : undefined, expectedAccountId: executionAccountId?.split(':')[0], cliPath, workspace: project.directory, prompt:input, imageUrls, imageQuestion, developerInstructions, tools: this.guardedTools(job, run, cad?.withTools(tools, allowCodeExecution) ?? tools), sessionId: chat.sessionId, sessionSlot: chat.id,
         executionConcurrency: this.executionConcurrency, workDirectoryId: workerWrites ? run.id : undefined, allowWrite: this.isolatedCodex ? workerWrites : writable,
         model: run.model, reasoningEffort: run.reasoningEffort ?? this.store.state.settings.reasoningEffort ?? 'high' }, async event => {
         if (event.codeActivity) recordCode(event.codeActivity);
@@ -2046,6 +2114,7 @@ export class Workspace {
         const recent=recentChatHistory(chat,before,historyScope,historyAuthorId,historyBudget,libraryHistory,renewalScope);
         return attempt(makePrompt(recent.text));
       }).finally(() => { executorTiming.finish(); finalizationStarted = performance.now(); });
+      await this.recovery.wait(run.id, signal);
       this.checkJob(job, run); signal.throwIfAborted();
       if (cliRestored && cliWorkspace && workerDirectory) {
         cliSaveAttempted = true;

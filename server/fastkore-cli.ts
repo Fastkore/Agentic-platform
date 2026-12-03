@@ -1,4 +1,5 @@
 import { createHash, X509Certificate } from 'node:crypto';
+import { markErpDispatch } from './run-recovery.js';
 import { request } from 'node:http';
 import type { Credential } from '../shared/types.js';
 import type { FastkoreContext, FastkoreEntityContext } from '../shared/fastkore-context.js';
@@ -167,6 +168,7 @@ export class FastkoreCli {
       Date.now() >= started + ticket.expires_in! * 1000) throw failed();
     check();
     const rpcStarted = performance.now();
+    markErpDispatch();
     const result = await this.exchange('/read', { ...operation, ticket: ticket.ticket, authority, caFingerprint }, signal, timing)
       .finally(() => { if (timing) timing.cliRpcMs = elapsedMs(rpcStarted); }) as FastkoreCliResult;
     check();

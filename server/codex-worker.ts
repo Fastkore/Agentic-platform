@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { CodexClient, ExecutionAccountStopped, type CodexRunner, type SteerTurn } from './codex.js';
 import type { WorkerMessage, WorkerRun, WorkerSteer, WorkerToolResult } from './codex-remote.js';
 import type { CodexToolResult } from './codex-tools.js';
+import { recoveryTtlMs } from './run-recovery.js';
 import { BridgeError } from './store.js';
 import { ExecutionAccountStore } from './execution-accounts.js';
 import { executionConnected, executionProviders, gigaChatScopes, type ExecutionProvider, type GigaChatScope } from '../shared/execution-accounts.js';
@@ -37,6 +38,7 @@ const runSchema = {
     model: { type: 'string', pattern: '^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$' },
     expectedAccountId: { type: 'string', maxLength: 100 },
     ephemeral: { type: 'boolean' },
+    allowRunRecovery: { type: 'boolean' },
     allowCodeExecution: { type: 'boolean' },
     consultation: { type: 'boolean' },
     consultationKey: { type: 'string', pattern: '^[0-9a-f-]{36}$' },
@@ -63,7 +65,7 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
   const consultations = new Map<string, { signal: AbortSignal; controller: AbortController; running: boolean; historyOnly?: boolean }>();
   let accountChange: { id?: string; all?: boolean } | undefined;
   const runner = async (model?: string) => accounts ? accounts.runner((await accounts.select(model)).account.id) : codex;
-  const pendingTools = new Map<string, { resolve: (result: CodexToolResult) => void; maxResponseChars: number; acceptsImage: boolean }>();
+  const pendingTools = new Map<string, { waitForRecovery?: (waiting: boolean) => void; resolve: (result: CodexToolResult) => void; maxResponseChars: number; acceptsImage: boolean }>();
   const steeringTurns = new Map<string, SteerTurn>();
   const inspectCache = new Map<string, { expires: number; info: Awaited<ReturnType<CodexRunner['inspect']>> }>();
   const inspectAccount = async (accountId: string, executor: CodexRunner, signal?: AbortSignal) => {
@@ -178,6 +180,15 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
   app.post<{ Params: { id: string }; Body: { key: string; scope?: GigaChatScope } }>('/accounts/:id/key', { schema: { body: {
     type: 'object', additionalProperties: false, required: ['key'], properties: { key: { type: 'string', minLength: 1, maxLength: 2048 }, scope: { enum: gigaChatScopes } },
   } } }, request => changeAccount(() => accounts!.setKey(request.params.id, request.body.key, request.body.scope), { id: request.params.id }));
+  app.post<{ Body: { id: string; waiting: boolean } }>('/tool-wait', { schema: { body: {
+    type: 'object', additionalProperties: false, required: ['id', 'waiting'],
+    properties: { id: { type: 'string', maxLength: 36 }, waiting: { type: 'boolean' } },
+  } } }, async request => {
+    const wait = pendingTools.get(request.body.id)?.waitForRecovery;
+    if (!wait) throw new BridgeError('Вызов инструмента завершён.', 409);
+    wait(request.body.waiting);
+    return { ok: true };
+  });
   app.post<{ Body: WorkerToolResult }>('/tool-result', { bodyLimit: 6 * maxFastkoreCliResponseChars + maxChatImageUrlLength + 1024, schema: { body: {
     type: 'object', additionalProperties: false, required: ['id', 'success', 'text'],
     properties: { id: { type: 'string', maxLength: 36 }, success: { type: 'boolean' }, text: { type: 'string', maxLength: maxFastkoreCliResponseChars },
@@ -280,13 +291,20 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
           if (!toolDefinitions?.some(tool => tool.name === name)) return { success: false, text: 'Инструмент не разрешён для этого запроса.' };
           const id = randomUUID();
           const readsHistory = name === 'fastkore_history_search';
-          const stop = AbortSignal.any([signal, runSignal, AbortSignal.timeout(name === 'consult_specialist' || readsHistory ? 195_000 :
-            (name.startsWith('fastkore_cli_') || name.startsWith('freecad_') || name === 'fastkore_read_attachment') ? 125_000 : 45_000)]);
+          const toolTimeout = name === 'consult_specialist' || readsHistory ? 195_000 :
+            (name.startsWith('fastkore_cli_') || name.startsWith('freecad_') || name === 'fastkore_read_attachment') ? 125_000 : 45_000;
+          const deadline = new AbortController();
+          let timer = setTimeout(() => deadline.abort(), toolTimeout);
+          const waitForRecovery = job.allowRunRecovery ? (waiting: boolean) => {
+            clearTimeout(timer);
+            timer = setTimeout(() => deadline.abort(), waiting ? recoveryTtlMs + toolTimeout : toolTimeout);
+          } : undefined;
+          const stop = AbortSignal.any([signal, runSignal, deadline.signal]);
           if (name === 'consult_specialist' || readsHistory) consultations.set(id, { signal: stop, controller, running: false, historyOnly:readsHistory });
           const requestedLimit = name === 'fastkore_cli_execute' && args && typeof args === 'object'
             ? (args as Record<string, unknown>).maxResponseChars : undefined;
           const maxResponseChars = isFastkoreCliResponseLimit(requestedLimit) ? requestedLimit : defaultToolResponseChars;
-          const result = new Promise<CodexToolResult>(resolve => pendingTools.set(id, { resolve, maxResponseChars, acceptsImage: name === 'fastkore_cli_html_image' || name === 'fastkore_read_attachment' }));
+          const result = new Promise<CodexToolResult>(resolve => pendingTools.set(id, { resolve, waitForRecovery, maxResponseChars, acceptsImage: name === 'fastkore_cli_html_image' || name === 'fastkore_read_attachment' }));
           const cancel = () => pendingTools.get(id)?.resolve({ success: false, text: 'Вызов инструмента не завершён.' });
           stop.addEventListener('abort', cancel, { once: true });
           try {
@@ -295,6 +313,7 @@ export function createCodexWorker(codex: CodexRunner = new CodexClient([], 'work
             return await result;
           } finally {
             consultations.delete(id);
+            clearTimeout(timer);
             stop.removeEventListener('abort', cancel); pendingTools.delete(id);
           }
         } } } : {}),

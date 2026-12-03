@@ -155,7 +155,7 @@ export async function pairErpHttps(url: string, payload: PairingInput, trust?: {
   }
 }
 
-type StartAttempt = { challenge: string; theme: Theme; expires: number; used: boolean };
+type StartAttempt = { recoveryId?: string; challenge: string; theme: Theme; expires: number; used: boolean };
 type PairingPreparation = { receipt: FastkoreInstallation } | { attempt: FastkorePairingAttempt; url: string; payload: PairingInput; trust?: ErpTlsOptions };
 
 export class FastkoreSso {
@@ -423,13 +423,13 @@ export class FastkoreSso {
     const item = this.find(id);
     return { installation: this.publicInstallation(item), origin: new URL(item.validateTicketUrl).origin, ca: this.tlsTrust(item)?.pem };
   }
-  start(theme: Theme, previousCookie: string) {
+  start(theme: Theme, previousCookie: string, recoveryId?: string) {
     const now = Date.now();
     for (const [key, attempt] of this.attempts) if (attempt.expires <= now) this.attempts.delete(key);
     if (previousCookie) this.attempts.delete(hash(previousCookie));
     if (this.attempts.size >= maxAttempts) throw new BridgeError('Слишком много попыток входа. Повторите позже.', 429);
     const cookie = randomBytes(32).toString('base64url'), challenge = randomBytes(32).toString('base64url');
-    this.attempts.set(hash(cookie), { challenge, theme, expires: now + startTtl * 1000, used: false });
+    this.attempts.set(hash(cookie), { recoveryId, challenge, theme, expires: now + startTtl * 1000, used: false });
     return { cookie, challenge };
   }
   attemptTheme(cookie: string) { return this.attempts.get(hash(cookie))?.theme ?? 'light'; }
@@ -464,6 +464,6 @@ export class FastkoreSso {
       ? { grant: d.grant, expiresAt: Date.now() + d.expires_in * 1000 } : undefined;
     const identity: TicketIdentity = { installationId: id, externalUserId: value.user.id, displayName: value.user.display_name.trim(),
       roles: ticketRoles(value.user.roles), delegation };
-    return { identity, theme: attempt.theme, recheck };
+    return { identity, theme: attempt.theme, recoveryId: attempt.recoveryId, recheck };
   }
 }

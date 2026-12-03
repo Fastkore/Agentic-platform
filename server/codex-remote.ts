@@ -6,10 +6,11 @@ import { ExecutionAccountStopped } from './codex.js';
 import type { CodexEvent, CodexRequest, CodexResult, CodexRunner, RegisterSteering, SteerResult } from './codex.js';
 import { randomUUID } from 'node:crypto';
 import type { CodexToolDefinition, CodexToolResult } from './codex-tools.js';
+import { recoveryWaitNotification } from './run-recovery.js';
 import { BridgeError } from './store.js';
 import type { ExecutionAccounts, ExecutionProvider, GigaChatScope } from '../shared/execution-accounts.js';
 
-export type WorkerRun = Pick<CodexRequest, 'allowCodeExecution' | 'expectedAccountId' | 'prompt' | 'imageUrls' | 'imageQuestion' | 'developerInstructions' | 'sessionId' | 'sessionSlot' | 'ephemeral' | 'consultation' | 'consultationKey' | 'model' | 'reasoningEffort' | 'workDirectoryId' | 'executionConcurrency'> & { toolDefinitions?: CodexToolDefinition[]; steeringKey?: string };
+export type WorkerRun = Pick<CodexRequest, 'allowRunRecovery' | 'allowCodeExecution' | 'expectedAccountId' | 'prompt' | 'imageUrls' | 'imageQuestion' | 'developerInstructions' | 'sessionId' | 'sessionSlot' | 'ephemeral' | 'consultation' | 'consultationKey' | 'model' | 'reasoningEffort' | 'workDirectoryId' | 'executionConcurrency'> & { toolDefinitions?: CodexToolDefinition[]; steeringKey?: string };
 export type WorkerSteer = { key: string; text: string };
 export type WorkerToolResult = CodexToolResult & { id: string };
 export type WorkerMessage = { accountStopped: true } | { event: CodexEvent } | { result: CodexResult } | { error: string; statusCode?: 503 }
@@ -20,7 +21,7 @@ export class RemoteCodexRunner implements CodexRunner {
   private readonly consultationContext = new AsyncLocalStorage<string>();
   constructor(private readonly socketPath: string) {}
 
-  private request(path: string, body?: WorkerRun | WorkerToolResult | WorkerSteer | { name: string; provider?: ExecutionProvider } | { code: string } | { key: string; scope?: GigaChatScope } | { query: string } | { proxyUrl: string } | Record<string, never>, signal?: AbortSignal): Promise<IncomingMessage> {
+  private request(path: string, body?: WorkerRun | WorkerToolResult | { id: string; waiting: boolean } | WorkerSteer | { name: string; provider?: ExecutionProvider } | { code: string } | { key: string; scope?: GigaChatScope } | { query: string } | { proxyUrl: string } | Record<string, never>, signal?: AbortSignal): Promise<IncomingMessage> {
     const timeout = AbortSignal.timeout(body ? 16 * 60_000 : 35_000);
     return new Promise((resolve, reject) => {
       const payload = body && JSON.stringify(body);
@@ -83,7 +84,7 @@ export class RemoteCodexRunner implements CodexRunner {
   async run(r: CodexRequest, onEvent: (event: CodexEvent) => Promise<void>, signal: AbortSignal, registerSteering?: RegisterSteering) {
     const { prompt, imageUrls, imageQuestion, developerInstructions, sessionId, sessionSlot, ephemeral, consultation, model, reasoningEffort, workDirectoryId, executionConcurrency, tools } = r;
     const steeringKey = registerSteering && !consultation ? randomUUID() : undefined;
-    const res = await this.request('/run', { allowCodeExecution: r.allowCodeExecution, expectedAccountId: r.expectedAccountId, prompt, imageUrls, imageQuestion, developerInstructions, sessionId, sessionSlot, ephemeral, consultation, steeringKey,
+    const res = await this.request('/run', { allowRunRecovery: r.allowRunRecovery, allowCodeExecution: r.allowCodeExecution, expectedAccountId: r.expectedAccountId, prompt, imageUrls, imageQuestion, developerInstructions, sessionId, sessionSlot, ephemeral, consultation, steeringKey,
       consultationKey: consultation ? this.consultationContext.getStore() : undefined, model, reasoningEffort, workDirectoryId, executionConcurrency, toolDefinitions: tools?.definitions }, signal);
     const disconnected = new AbortController();
     const toolSignal = AbortSignal.any([signal, disconnected.signal]);
@@ -114,7 +115,10 @@ export class RemoteCodexRunner implements CodexRunner {
           const { id, name, args } = message.toolCall;
           let result = { success: false, text: 'Инструмент недоступен.' };
           if (tools) {
-            try { result = await this.consultationContext.run(id, () => tools.call(name, args, toolSignal)); } catch { /* Reply without disclosing the backend exception. */ }
+            const call = () => this.consultationContext.run(id, () => tools.call(name, args, toolSignal));
+            const notify = async (waiting: boolean) => { (await this.request('/tool-wait', { id, waiting }, toolSignal)).resume(); };
+            try { result = await (r.allowRunRecovery ? recoveryWaitNotification.run(notify, call) : call()); }
+            catch { /* Reply without disclosing the backend exception. */ }
           }
           signal.throwIfAborted();
           if (disconnected.signal.aborted) continue;

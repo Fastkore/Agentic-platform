@@ -1,4 +1,5 @@
 import { request } from 'node:https';
+import { markErpDispatch } from './run-recovery.js';
 import type { AuditEvent, Credential, ErpDelegationLoss } from '../shared/types.js';
 import { erpReadOnlyMessage } from './erp-roles.js';
 import type { CodexTools, CodexToolDefinition } from './codex-tools.js';
@@ -33,6 +34,7 @@ const reauth = 'Доступ к ERP завершён или отозван. От
 const unavailable = 'Не удалось получить корректный ответ от сервера MCP. Повторите запрос. Если ошибка повторится, попросите администратора проверить адрес MCP и журнал ERP.';
 const maxResponse = 768 * 1024;
 // Methods verified as read-only in Fastkore.Business. Unknown methods require write access.
+export const isReadOnlyMcpTool = (name: string) => name.startsWith('fastkore_') && readTools.has(name.slice('fastkore_'.length));
 const readTools = new Set([
   'GetObjectFiles',
   'GetCurrentUserInfo', 'GetOrder', 'GetOrders', 'GetOrderRange', 'GetOrderByCustomer', 'GetOrdersModifiedInPeriod',
@@ -233,6 +235,7 @@ export class FastkoreMcp {
       }
       const requestId = ++state.nextId;
       const httpStarted = performance.now();
+      if (method === 'tools/call') markErpDispatch();
       const response = await postMcp(url, token.value, binding.mcpCa,
         { jsonrpc: '2.0', ...(notification ? {} : { id: requestId }), method, params },
         { ...(connection.sessionId ? { 'Mcp-Session-Id': connection.sessionId } : {}), ...(connection.protocol ? { 'MCP-Protocol-Version': connection.protocol } : {}) }, rpcSignal, diagnostic)

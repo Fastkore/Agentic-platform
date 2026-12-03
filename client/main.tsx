@@ -135,6 +135,14 @@ type JsonSnapshot<T> = { entry?: { url: string; epoch: number; etag: string; val
 async function api<T>(url: string, { revalidate, ...init }: RequestInit & { revalidate?: JsonSnapshot<T> } = {}, responseType: 'json' | 'blob' = 'json'): Promise<T> {
   const epoch = authEpoch;
   const headers = new Headers(init.headers);
+  if (browserSession && androidChannel() && (url === '/api/status' || url.endsWith('/messages'))) {
+    let windowId = sessionStorage.getItem('fastkore-run-window');
+    if (!windowId) {
+      windowId = Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, '0')).join('');
+      sessionStorage.setItem('fastkore-run-window', windowId);
+    }
+    headers.set('X-Fastkore-Window', windowId);
+  }
   const cached = revalidate?.entry;
   const matching = cached?.url === url && cached.epoch === epoch ? cached : undefined;
   if (matching) headers.set('If-None-Match', matching.etag);
@@ -253,6 +261,7 @@ function App() {
   const [readySession, setReadySession] = useState<FastkoreAuthentication | null>(null);
   const resumedChat = useRef<ChatResume | undefined>(undefined);
   const renewalRequested = useRef(false);
+  const lastRecoverySignal = useRef<string | undefined>(undefined);
   const rememberChat = useRef(() => {});
   const [hostSupportsScreenshot, setHostSupportsScreenshot] = useState(false);
   const [screenshotSlot, setScreenshotSlot] = useState<string>();
@@ -701,13 +710,14 @@ function App() {
       renewalRequested.current = false;
       return;
     }
-    if (!status.toolPermissions?.reconnectReason || pending) return;
+    if (!status.toolPermissions?.reconnectReason || status.recoveryInOtherWindow || pending) return;
     const save = () => rememberChat.current();
-    if (!renewalRequested.current) {
+    if (!renewalRequested.current || (status.recoveryId && status.recoveryId !== lastRecoverySignal.current)) {
       try {
         save();
-        host.postMessage({ type: 'fastkore.sso.required', version: 1, reason: 'delegation_lost',
+        host.postMessage({ type: 'fastkore.sso.required', version: 1, reason: 'delegation_lost', recovery_id: status.recoveryId,
           installation_id: erpAuth.installationId, fastkore_user_id: erpAuth.externalUserId });
+        lastRecoverySignal.current = status.recoveryId;
         renewalRequested.current = true;
       } catch {
         setError('Не удалось подготовить повторный вход в ERP. Сохраните черновик и откройте чат из Fastkore заново.');
@@ -716,7 +726,7 @@ function App() {
     }
     window.addEventListener('pagehide', save);
     return () => window.removeEventListener('pagehide', save);
-  }, [inFastkore, erpAuth, readySession, !!status, status?.fastkoreToolsStatus, status?.toolPermissions?.reconnectReason, pending]);
+  }, [inFastkore, erpAuth, readySession, !!status, status?.fastkoreToolsStatus, status?.toolPermissions?.reconnectReason, status?.recoveryId, status?.recoveryInOtherWindow, pending]);
   useEffect(() => { const restored = (event: PageTransitionEvent) => { if (event.persisted && browserSession) location.reload(); }; window.addEventListener('pageshow', restored); return () => window.removeEventListener('pageshow', restored); }, []);
   function navigateTo(project: string, conversation = '') {
     if (selected.current.projectId !== project || selected.current.chatId !== conversation) {

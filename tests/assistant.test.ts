@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { Store } from '../server/store.js';
 import { Workspace } from '../server/workspace.js';
 import { CodexClient, type CodexRequest, type CodexRunner } from '../server/codex.js';
+import { markErpDispatch } from '../server/run-recovery.js';
+import { FastkoreMcp } from '../server/fastkore-mcp.js';
 import { createApp } from '../server/app.js';
 import { assistantName, assistantProjectId, type FastkoreRole } from '../shared/types.js';
 import { fastkorePrompt } from '../server/fastkore-prompt.js';
@@ -16,7 +18,7 @@ import { erpBrowser, seedLegacyInstallation } from './erp-browser.js';
 
 const password = 'Test-password-for-fastis-2026';
 
-async function fixture(run?: CodexRunner['run']) {
+async function fixture(run?: CodexRunner['run'], withDelegation = false) {
   const root = await mkdtemp(path.join(tmpdir(), 'bridge-fastis-'));
   const directory = path.join(root, 'project-a');
   await mkdir(directory);
@@ -31,7 +33,7 @@ async function fixture(run?: CodexRunner['run']) {
   });
   await workspace.settings({ cliPath: process.execPath, includePreviews: false });
   const project = await workspace.addProject(directory, 'Проект Альфа');
-  const erp = erpBrowser();
+  const erp = erpBrowser(undefined, withDelegation);
   const app = await createApp(workspace, { ...erp.options });
   const req = erp.request(app);
   const boot = (await app.inject({ method: 'POST', url: '/api/local-login', headers: { host: 'localhost:8787', 'x-bridge-local': '1' } })).json();
@@ -61,6 +63,103 @@ async function waitIdle(workspace: Workspace) {
     await new Promise(resolve => setTimeout(resolve, 20));
   }
 }
+
+test('Android resumes one live model call across two SSO exchanges and stops on an uncertain write', async t => {
+  const sessions = new Set<string>();
+  let writes = 0, modelCalls = 0;
+  let uncertain = false, denyReads = false;
+  t.mock.method(FastkoreMcp.prototype, 'prepare', async function (this: FastkoreMcp, credential: {id: string}) {
+    const definitions = ['fastkore_GetOrders', 'fastkore_UpdateOrder'].map(name => ({ name, type: 'function', inputSchema: {}, description: name }));
+    return { tools: { definitions, call: async (name: string) => {
+      if (name === 'fastkore_UpdateOrder') {
+        if (!sessions.size) {
+          sessions.add(credential.id);
+          await this.invalidate(credential.id, 'cli_ticket_denied');
+          return { success: false, text: 'CLI ticket denied before dispatch' };
+        }
+        markErpDispatch();
+        writes++;
+        return { success: !uncertain, text: uncertain ? 'outcome unknown' : 'saved' };
+      }
+      sessions.add(credential.id);
+      if (sessions.size < 3 || denyReads) {
+        await this.invalidate(credential.id, 'mcp_token_denied');
+        return { success: false, text: 'denied' };
+      }
+      return { success: true, text: 'orders' };
+    } } };
+  });
+  const f = await fixture(async (input, _events, signal) => {
+    modelCalls++;
+    assert.ok(input.tools);
+    await input.tools.call('fastkore_UpdateOrder', {}, signal);
+    signal.throwIfAborted();
+    assert.equal((await input.tools.call('fastkore_GetOrders', {}, signal)).text, 'orders');
+    return { sessionId: randomUUID(), response: 'Готово.' };
+  }, true);
+  try {
+    const role = { id: randomUUID(), name: 'Сотрудник' }, external = randomUUID();
+    const user = await f.enter('Анна', external, [role]);
+    const installation = user.projectRoles[0].installationId;
+    await f.setRoleAssistant(installation, role.id, true);
+    assert.equal((await f.req('PATCH', '/api/admin/fastkore/installations/' + installation, f.admin,
+      { mcpUrl: 'https://erp.example.test/webapi/mcp' })).statusCode, 200);
+    let { cookie } = await f.enter('Анна', external, [role]);
+    const window = { 'x-fastkore-window': randomUUID() };
+    const chat = (await f.req('POST', '/api/assistant/chats', cookie, {})).json();
+    const send = async () => (await f.req('POST', '/api/assistant/chats/' + chat.id + '/messages', cookie,
+      { text: 'Проверка' }, window)).json().id;
+    const runId = await send();
+    const tokens = new Set<string>();
+    for (let i = 0; i < 2; i++) {
+      let token: string | undefined;
+      for (let poll = 0; poll < 100 && !token; poll++) {
+        token = (await f.req('GET', '/api/status', cookie, undefined, window)).json().recoveryId;
+        if (!token) await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      assert.match(token ?? '', /^[A-Za-z0-9_-]{43}$/);
+      tokens.add(token!);
+      assert.equal((await f.req('GET', '/api/status', cookie, undefined,
+        { 'x-fastkore-window': randomUUID() })).json().recoveryId, undefined);
+      assert.equal(f.workspace.activeRuns[0]?.id, runId);
+      cookie = (await f.enter('Анна', external, [role], cookie, token)).cookie;
+    }
+    await waitIdle(f.workspace);
+    assert.equal(f.store.state.runs.find(r => r.id === runId)?.status, 'complete');
+    assert.equal(tokens.size, 2);
+    assert.equal(modelCalls, 1);
+    assert.equal(writes, 1);
+    uncertain = true;
+    const failed = await send();
+    await waitIdle(f.workspace);
+    assert.equal(f.store.state.runs.find(r => r.id === failed)?.status, 'cancelled');
+    assert.match(f.store.state.runs.find(r => r.id === failed)?.error ?? '', /Проверьте результат/);
+    assert.equal(writes, 2);
+
+    uncertain = false;
+    denyReads = true;
+    for (const action of ['unrelated-login', 'different-user', 'role-change', 'logout', 'tool-permission']) {
+      cookie = (await f.enter('Анна', external, [role])).cookie;
+      const id = await send();
+      let token: string | undefined;
+      for (let poll = 0; poll < 100 && !token; poll++) {
+        token = (await f.req('GET', '/api/status', cookie, undefined, window)).json().recoveryId;
+        if (!token) await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      assert.ok(token, action);
+      const priorCalls = modelCalls;
+      if (action === 'logout') await f.req('POST', '/api/auth/logout', cookie);
+      else if (action === 'tool-permission') {
+        assert.equal((await f.req('PATCH', '/api/admin/erp-roles/' + installation + '/' + role.id + '/permissions',
+          f.admin, { revision: 1, mcp: false, cli: true, assistant: true })).statusCode, 200);
+      } else await f.enter('Анна', action === 'different-user' ? randomUUID() : external,
+        action === 'role-change' ? [] : [role], cookie, action === 'unrelated-login' ? undefined : token);
+      await waitIdle(f.workspace);
+      assert.equal(f.store.state.runs.find(r => r.id === id)?.status, 'cancelled', action);
+      assert.equal(modelCalls, priorCalls, action);
+    }
+  } finally { await f.app.close(); }
+});
 
 test('Fastis is opt-in per ERP role, can be completely disabled by role or globally, and never leaks into projects API', async () => {
   const f = await fixture();

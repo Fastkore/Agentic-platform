@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCodexWorker } from '../server/codex-worker.js';
+import { RunRecovery } from '../server/run-recovery.js';
 import { RemoteCodexRunner } from '../server/codex-remote.js';
 import { withFastkoreCliDescription } from '../server/codex-tools.js';
 import { Store } from '../server/store.js';
@@ -98,10 +99,17 @@ test('isolated worker transports login status, limits and chat over a private so
     assert.equal(chat.sessionId, sessionId);
     assert.equal(workspace.codexLimitsRevision, 1);
     assert.deepEqual(await workspace.limits(), limits());
-    const toolRun = await remote.run({ cliPath: '/unused', workspace: '/unused', allowWrite: false, prompt: 'Только тестовый текст.',
+    const recovery = new RunRecovery();
+    const toolRun = await remote.run({ allowRunRecovery: true, cliPath: '/unused', workspace: '/unused', allowWrite: false, prompt: 'Только тестовый текст.',
       developerInstructions: 'Общие инструкции агента', tools: {
         definitions: [{ type: 'function', name: 'fastkore_GetCurrentUserInfo', description: 'ERP identity', inputSchema: { type: 'object' } }],
-        async call(name, args) { assert.equal(name, 'fastkore_GetCurrentUserInfo'); assert.deepEqual(args, {}); return { success: true, text: 'Пользователь ERP' }; },
+        async call(name, args, signal) {
+          assert.equal(name, 'fastkore_GetCurrentUserInfo'); assert.deepEqual(args, {});
+          recovery.pause(run.id, 'old', 'window', () => assert.fail('unexpected timeout'));
+          setTimeout(() => recovery.finish(run.id), 25);
+          await recovery.wait(run.id, signal);
+          return { success: true, text: 'Пользователь ERP' };
+        },
       },
     }, async () => {}, new AbortController().signal);
     assert.equal(toolRun.response, 'Проверено.');

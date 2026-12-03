@@ -240,7 +240,8 @@ export class Access {
     }, 'logout');
   }
   fastkoreLogin(identity: TicketIdentity, previousToken = '', recheck: () => void = () => {},
-    seal?: (credential: Credential, delegation: ErpDelegation) => Credential['erpDelegation']) {
+    seal?: (credential: Credential, delegation: ErpDelegation) => Credential['erpDelegation'],
+    recover?: (session: Credential) => string | undefined) {
     return this.changeAccess(draft => {
       recheck();
       if (this.setupRequired) throw new BridgeError('Сначала администратор должен настроить платформу.', 403);
@@ -271,12 +272,20 @@ export class Access {
         this.audit(user.id, 'sso.user.create', user.id, data);
       } else user.name = identity.displayName;
       observeErpRoles(draft, identity.installationId, identity.externalUserId, identity.roles, new Date().toISOString());
+      const previous = previousToken ? data.credentials.find(c => c.source === 'fastkore' && c.hash === digest(previousToken)) : undefined;
       if (previousToken) data.credentials = data.credentials.filter(c => c.source !== 'fastkore' || c.hash !== digest(previousToken));
       this.audit(user.id, 'sso.login', identity.installationId, data);
       const { delegation } = identity;
-      return this.issueSession(user, 'Fastkore', { source: 'fastkore', installationId: identity.installationId, externalUserId: identity.externalUserId,
+      const issued = this.issueSession(user, 'Fastkore', { source: 'fastkore', installationId: identity.installationId, externalUserId: identity.externalUserId,
         externalDisplayName: identity.displayName, externalRoles: identity.roles },
         data, delegation && seal ? credential => seal(credential, delegation) : undefined);
+      const next = data.credentials.at(-1)!;
+      const roleIds = (c: Credential) => JSON.stringify((c.externalRoles ?? []).map(r => r.id).sort());
+      const runId = previous && next.erpDelegation && !previous.browserParentId && previous.userId === next.userId &&
+        previous.installationId === next.installationId && previous.externalUserId === next.externalUserId &&
+        Date.parse(previous.expiresAt ?? '') > Date.now() && roleIds(previous) === roleIds(next) ? recover?.(previous) : undefined;
+      if (runId && previous) draft.recoveryJob = { runId, oldCredentialId: previous.id, newCredentialId: next.id };
+      return { ...issued, recoveredRun: runId };
     }, 'login_rotation');
   }
   async forgetErpDelegation(id: string, reason: ErpDelegationLoss) {

@@ -17,7 +17,7 @@ import { validExecutionConcurrency } from './execution-concurrency.js';
 export class BridgeError extends Error { constructor(message: string, public statusCode = 400) { super(message); } }
 export function redact(text: string) { return text.replace(/\bfkap1\.[a-f0-9-]{36}\.[A-Za-z0-9_-]+\b/gi, '[REDACTED]').replace(/\b(?:fku[ag]1|fkct1)\.[A-Za-z0-9._-]+/gi, '[REDACTED]').replace(/\b(?:sk-|ccb_[ks]_)[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]').replace(/(Bearer\s+)[^\s"']+/gi, '$1[REDACTED]').replace(/((?:access_token|refresh_token|api_key|authorization|password|delegation|grant|login_challenge|ticket|pairing_code|pairingCode|connectionKey|erp_key_verifier|erpKeyVerifier|__Host-bridge_sso_start|__Host-bridge_session)["'\s:=]+)[^\s,"';}&]+/gi, '$1[REDACTED]'); }
 type AccessState = Pick<State, 'security' | 'externalIdentities' | 'sso'>;
-export type AccessDraft = AccessState & { projectRolePolicies?: Map<string, ProjectRolePolicy>; projectAgentPolicies?: Map<string, ProjectAgentPolicy> };
+export type AccessDraft = AccessState & { recoveryJob?: {runId: string; oldCredentialId: string; newCredentialId: string}; projectRolePolicies?: Map<string, ProjectRolePolicy>; projectAgentPolicies?: Map<string, ProjectAgentPolicy> };
 const empty = (): State => ({ schemaVersion: 1, settings: { cliPath: '', allowWrite: false, includePreviews: true, model: '', agentInstructions: DEFAULT_AGENT_INSTRUCTIONS }, projects: [], assistant: { chats: [], attachments: [] }, runs: [], jobs: [] });
 type Row = { id: string; parent: string; payload: string };
 type ChatFileDeletion = { projectId: string; file: Attachment };
@@ -353,7 +353,7 @@ export class Store {
     const save = this.queue.then(() => {
       const draft: AccessDraft = structuredClone(this.accessState());
       const result = change(draft);
-      const { projectRolePolicies, projectAgentPolicies, ...updatedAccess } = draft;
+      const { projectRolePolicies, projectAgentPolicies, recoveryJob, ...updatedAccess } = draft;
       const projects: Rows = new Map();
       if (projectRolePolicies?.size || projectAgentPolicies?.size) {
         const changed = new Map<string, { parent: string; position: number; payload: string }>();
@@ -368,7 +368,14 @@ export class Store {
         }
         projects.set('projects', changed);
       }
+      const job = recoveryJob && this.state.jobs?.find(item => item.runId === recoveryJob.runId && item.credentialId === recoveryJob.oldCredentialId);
+      if (recoveryJob && job) {
+        const row = this.committed.get('jobs')?.get(job.runId);
+        if (!row) throw new BridgeError('Задание уже завершено.', 409);
+        projects.set('jobs', new Map([[job.runId, { ...row, payload: JSON.stringify({ ...job, credentialId: recoveryJob.newCredentialId }) }]]));
+      }
       this.commit({ ...this.state, ...updatedAccess }, [], projects, true);
+      if (job && recoveryJob) job.credentialId = recoveryJob.newCredentialId;
       for (const project of this.state.projects) {
         if (projectRolePolicies?.has(project.id)) project.rolePolicy = projectRolePolicies.get(project.id);
         if (projectAgentPolicies?.has(project.id)) project.agentPolicy = projectAgentPolicies.get(project.id);

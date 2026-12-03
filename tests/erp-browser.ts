@@ -19,7 +19,7 @@ export async function seedLegacyInstallation(store: Store, options: AppOptions, 
   return result;
 }
 
-export function erpBrowser(publicOrigin = 'https://agents.example.test') {
+export function erpBrowser(publicOrigin = 'https://agents.example.test', withDelegation = false) {
   const headers = { host: new URL(publicOrigin).host, 'x-forwarded-proto': 'https', origin: publicOrigin };
   const tickets = new Map<string, { id: string; name: string; challenge: string; roles?: FastkoreRole[] }>();
   const options: AppOptions = {
@@ -30,13 +30,14 @@ export function erpBrowser(publicOrigin = 'https://agents.example.test') {
       if (!ticket || ticket.challenge !== payload.login_challenge) return { valid: false };
       tickets.delete(payload.ticket);
       return { version: 1, valid: true, installation_id: payload.installation_id, audience,
+        delegation: withDelegation ? { grant: 'fkug1.' + code(), expires_in: 3600, audiences: ['fastkore-mcp'] } : undefined,
         user: { id: ticket.id, display_name: ticket.name, roles: ticket.roles } };
     },
   };
 
   function request(app: App) {
-    return (method: string, url: string, session = '', payload?: object | string) => app.inject({
-      method, url, headers: { ...headers, ...(session.startsWith('__Host-bridge_session=')
+    return (method: string, url: string, session = '', payload?: object | string, extraHeaders?: Record<string, string>) => app.inject({
+      method, url, headers: { ...headers, ...extraHeaders, ...(session.startsWith('__Host-bridge_session=')
         ? { cookie: session, 'x-csrf-token': csrfFor(session.split('=')[1]) }
         : session ? { authorization: 'Bearer ' + session } : {}) },
       ...(payload === undefined ? {} : { payload }),
@@ -55,15 +56,15 @@ export function erpBrowser(publicOrigin = 'https://agents.example.test') {
     const linked = await req('POST', `${installations}/${id}/pair`, admin, { pairingCode: code() });
     assert.equal(linked.statusCode, 200, linked.body);
 
-    return async (name: string, externalId = randomUUID(), roles?: FastkoreRole[]) => {
-      const start = await app.inject({ url: '/auth/fastkore/start', headers });
+    return async (name: string, externalId = randomUUID(), roles?: FastkoreRole[], previous = '', recoveryId?: string) => {
+      const start = await app.inject({ url: '/auth/fastkore/start' + (recoveryId ? '?recovery_id=' + recoveryId : ''), headers: { ...headers, cookie: previous } });
       const prep = String(start.headers['set-cookie']).split(';')[0];
       const challenge = start.body.match(/name="fastkore-login-challenge" content="([A-Za-z0-9_-]{43})"/)?.[1];
       assert.ok(challenge, start.body);
       const ticket = code();
       tickets.set(ticket, { id: externalId, name, challenge, roles });
       const exchanged = await app.inject({ method: 'POST', url: '/auth/fastkore/exchange',
-        headers: { ...headers, cookie: prep, 'content-type': 'application/x-www-form-urlencoded' },
+        headers: { ...headers, cookie: [prep, previous].filter(Boolean).join('; '), 'content-type': 'application/x-www-form-urlencoded' },
         payload: new URLSearchParams({ version: '1', installation_id: id, ticket, login_challenge: challenge }).toString(),
       });
       assert.equal(exchanged.statusCode, 303, exchanged.body);
