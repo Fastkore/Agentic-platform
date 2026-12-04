@@ -3,7 +3,7 @@ import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 
 import { createRoot } from 'react-dom/client';
 import type { ExternalProvider } from '../shared/library';
 import { Archive, ArrowUp, BarChart3, Bot, Box, Camera, Check, ChevronDown, ChevronRight, ClipboardList, Copy, Database, Download, EllipsisVertical, Eraser, FileText, Folder, History, Link2, LoaderCircle, LockKeyhole, LogOut, Menu, Moon, Network, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Plus, RefreshCw, Save, Search, Settings2, ShieldCheck, Square, SquarePen, Sun, Terminal, Trash2, Users, X } from 'lucide-react';
-import { assistantAvatarSrc, assistantName, assistantProjectId, maxProjectInstructions, interfaceScales, sharedChatWaitMessage, unassignedChatsLabel, type AgentSummary, type Attachment, type Chat, type ChatView, type ChatSummary, type CodexLimits, type FastkoreAuthentication, type FastkoreNavigationTarget, type FileStorageStatus, type InterfaceScale, type ModelCatalog, type ProjectSummary, type RelatedChatSummary, type Run, type Settings, type Status, type UnassignedChatSummary, type User } from '../shared/types';
+import { assistantAvatarSrc, assistantName, assistantProjectId, maxProjectInstructions, interfaceScales, sharedChatWaitMessage, unassignedChatsLabel, type AgentSummary, type Attachment, type Chat, type ChatView, type ChatSummary, type CodexLimits, type FastkoreAuthentication, type FastkoreNavigationTarget, type FileStorageStatus, type InterfaceScale, type ModelCatalog, type ProjectSummary, type ProjectInstructionField, type RelatedChatSummary, type Run, type Settings, type Status, type UnassignedChatSummary, type User } from '../shared/types';
 import './style.css';
 import './workspace.css';
 import './phone.css';
@@ -1577,12 +1577,12 @@ function App() {
     setRelatedChats(chats => chats && { ...chats, list: chats.list.map(chat => chat.projectId === id ? { ...chat, projectName: name } : chat) });
     return name;
   }
-  async function saveProjectInstructions(id: string, previous: string, draft: string) {
+  async function saveProjectInstructions(id: string, previous: string, draft: string, field: ProjectInstructionField) {
     const { instructions } = await api<{ instructions: string }>('/api/projects/' + encodeURIComponent(id) + '/instructions', {
-      method: 'PUT', body: JSON.stringify({ previous, instructions: draft.trim() }),
+      method: 'PUT', body: JSON.stringify({ field, previous, instructions: draft.trim() }),
     });
-    setProjects(items => items.map(project => project.id === id ? { ...project, instructions } : project));
-    setProjectActionTarget(project => project?.id === id ? { ...project, instructions } : project);
+    setProjects(items => items.map(project => project.id === id ? { ...project, [field]: instructions } : project));
+    setProjectActionTarget(project => project?.id === id ? { ...project, [field]: instructions } : project);
     return instructions;
   }
   const settingsProjects = projects.filter(project => project.name.toLocaleLowerCase('ru').includes(settingsProjectSearch.trim().toLocaleLowerCase('ru')));
@@ -2259,14 +2259,14 @@ function App() {
     </WorkspaceDialog>}
     {panel === 'project-instructions' && projectActionTarget && <WorkspaceDialog title={'Инструкция проекта «' + projectActionTarget.name + '»'} className="workspace-chat-rename" close={closePanel}>
       <ProjectInstructions key={projectActionTarget.id} project={projectActionTarget}
-        save={(previous, text) => saveProjectInstructions(projectActionTarget.id, previous, text)} />
+        save={(previous, text, field) => saveProjectInstructions(projectActionTarget.id, previous, text, field)} />
     </WorkspaceDialog>}
     {panel === 'project-settings' && projectActionTarget && canManageProjects &&
       <ProjectSettingsDialog initialSection={previewProjectSection} initialMatrix={matrixTarget} key={projectActionTarget.id} project={projectActionTarget} request={api} close={closeProjectPanel} isAdmin={isAdmin}
         renderChat={renderHistory} chatError={error}
         openAccounts={isAdmin ? provider => { showSettings(); setInitialAccountsProvider(provider); setSettingsSection('library'); } : undefined}
         rename={name => saveProjectName(projectActionTarget.id, name)}
-        saveInstructions={(previous, text) => saveProjectInstructions(projectActionTarget.id, previous, text)}
+        saveInstructions={(previous, text, field) => saveProjectInstructions(projectActionTarget.id, previous, text, field)}
         remove={() => deleteProject(projectActionTarget)}
         rolesChanged={roles => setProjects(items => items.map(item => item.id === projectActionTarget.id ? { ...item, roles } : item))}
         openSpecialist={id => {

@@ -20,7 +20,7 @@ import { instructionTile, personalInstructionLimits as personalLimits, type Pers
 import { instructionComponent } from './instruction-context.js';
 import { UploadAdmission } from './upload-admission.js';
 import { loadDictation, maxDictationBytes, validateDictation, type TranscribeDictation } from './dictation.js';
-import { assistantAvatars, assistantName, assistantProjectId, maxProjectInstructions, interfaceScales, specialistFileLimits, specialistIcons, unassignedChatsLabel } from '../shared/types.js';
+import { assistantAvatars, assistantName, assistantProjectId, maxProjectInstructions, type ProjectInstructionField, interfaceScales, specialistFileLimits, specialistIcons, unassignedChatsLabel } from '../shared/types.js';
 import type { AssistantSettings, DictationModelId, FastkoreConnectionCheck, InterfaceScale } from '../shared/types.js';
 import { fastkoreChatTitle, fastkoreExecutionContext, parseFastkoreContext } from '../shared/fastkore-context.js';
 import { canReadChatAttachment, chatFileEntries } from '../shared/chat-attachments.js';
@@ -1164,7 +1164,8 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
         specialists = workspace.corporate.data.profiles.filter(profile => connected.has(profile.id)).map(profile => profile.name);
       }
       return {
-        id: project.id, name: project.name, instructions: project.instructions, directory: project.directory,
+        id: project.id, name: project.name, instructions: project.instructions,
+        fastkoreMcpInstructions: project.fastkoreMcpInstructions, fastkoreCliInstructions: project.fastkoreCliInstructions, directory: project.directory,
         chatCapabilities: { ...workspace.corporate.projectChat(project),
           closedAnalysis: process.env.BRIDGE_LIBRARY_CLOSED_ANALYSIS === 'verified' &&
             workspace.library.policy.runScope(p.user.id, project.id, projectChatGrantId, p.credential.id).entries.some(entry => entry.classification === 'restricted') },
@@ -1203,8 +1204,8 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   app.patch<{ Params: { projectId: string }; Body: { name: string } }>('/api/projects/:projectId', {
     schema: { body: object({ name: string(100) }, ['name']) },
   }, request => workspace.renameProject(request.params.projectId, request.body.name, () => projectEditor(request, request.params.projectId)));
-  app.put<{ Params: { projectId: string }; Body: { instructions: string; previous: string } }>('/api/projects/:projectId/instructions', {
-    schema: { body: object({ instructions: instructionsText, previous: instructionsText }, ['instructions', 'previous']) },
+  app.put<{ Params: { projectId: string }; Body: { field?: ProjectInstructionField; instructions: string; previous: string } }>('/api/projects/:projectId/instructions', {
+    schema: { body: object({ field: { type: 'string', enum: ['instructions', 'fastkoreMcpInstructions', 'fastkoreCliInstructions'] }, instructions: instructionsText, previous: instructionsText }, ['instructions', 'previous']) },
   }, request => workspace.saveProjectInstructions(request.params.projectId, request.body, () => projectEditor(request, request.params.projectId)));
   app.delete<{ Params: { projectId: string } }>('/api/projects/:projectId', request =>
     workspace.deleteProject(request.params.projectId, () => settingsAdmin(request)));

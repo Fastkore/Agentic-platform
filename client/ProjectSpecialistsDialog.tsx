@@ -6,7 +6,7 @@ import type { MatrixTarget } from './AccessPreviewDialog';
 import { WorkspaceDialog } from './WorkspaceDialog';
 import { ProjectRolesPanel } from './ProjectRolesPanel';
 import { ChatDefaultsEditor } from './ChatDefaultsEditor';
-import { ProjectInstructions } from './ProjectInstructions';
+import { ProjectInstructions, type SaveProjectInstructions } from './ProjectInstructions';
 import { ProjectChatsPanel } from './ProjectChatsPanel';
 import { SettingsSpinner } from './SettingsSpinner';
 import { SettingsTabStrip } from './SettingsTabs';
@@ -23,7 +23,7 @@ export function ProjectSettingsDialog({ project, request, close, openSpecialist,
   close: () => void;
   openSpecialist: (id: string) => void;
   rename: (name: string) => Promise<string>;
-  saveInstructions: (previous: string, instructions: string) => Promise<string>;
+  saveInstructions: SaveProjectInstructions;
   remove: () => Promise<void>;
   isAdmin: boolean;
   rolesChanged: (roles: ProjectRoleLabel[]) => void;

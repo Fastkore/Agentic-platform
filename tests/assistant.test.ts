@@ -93,6 +93,8 @@ test('Android resumes one live model call across two SSO exchanges and stops on 
   });
   const f = await fixture(async (input, _events, signal) => {
     modelCalls++;
+    assert.match(input.prompt, /Для MCP выбери операцию/);
+    assert.doesNotMatch(input.prompt, /Имя инструмента CLI/);
     assert.ok(input.tools);
     await input.tools.call('fastkore_UpdateOrder', {}, signal);
     signal.throwIfAborted();

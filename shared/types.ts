@@ -78,7 +78,9 @@ export interface ProjectRolePolicy { revision: number; roles: ProjectRole[] }
 export interface ProjectRoleLabel extends ProjectRole { name: string; installationName: string }
 export interface ProjectRoleSettings extends ProjectRolePolicy { available: ProjectRoleLabel[] }
 export const maxProjectInstructions = 2000;
-export interface Project { id: string; name: string; instructions?: string; directory: string; chats: Chat[]; attachments: Attachment[]; rolePolicy?: ProjectRolePolicy; agentPolicy?: ProjectAgentPolicy; chatDefaults?: ProjectChatDefaults; chatTools?: AgentToolId[]; chatAllowWrite?: boolean; legacyChatFileIds?: string[] | null; revokeRetiredChatGrants?: true; deletedAt?: string }
+export interface FastkoreInstructionSettings { fastkoreMcpInstructions?: string; fastkoreCliInstructions?: string }
+export type ProjectInstructionField = "instructions" | keyof FastkoreInstructionSettings;
+export interface Project extends FastkoreInstructionSettings { id: string; name: string; instructions?: string; directory: string; chats: Chat[]; attachments: Attachment[]; rolePolicy?: ProjectRolePolicy; agentPolicy?: ProjectAgentPolicy; chatDefaults?: ProjectChatDefaults; chatTools?: AgentToolId[]; chatAllowWrite?: boolean; legacyChatFileIds?: string[] | null; revokeRetiredChatGrants?: true; deletedAt?: string }
 export type RunToolKind = 'cli' | 'mcp' | 'internet' | 'knowledge' | 'history' | 'specialist' | 'other';
 export interface RunTiming {
   queueMs: number;
@@ -160,7 +162,7 @@ export interface StoredFastkoreInstallation extends Omit<FastkoreInstallation, '
 }
 export interface State { schemaVersion: 1; settings: Settings; projects: Project[]; assistant?: AssistantState; runs: Run[]; jobs?: Job[]; externalIdentities?: ExternalIdentity[]; sso?: { installations?: StoredFastkoreInstallation[]; roles?: FastkoreRoleRecord[]; roleSnapshots?: FastkoreRoleSnapshot[]; rolePermissions?: (FastkoreRolePermissions & { installationId: string; roleId: string })[] }; security?: Security; corporate?: Corporate }
 export interface CliInfo { provider?: ExecutionProvider; accountId?: string; catalogRevision?: string; path: string; version: string; authentication: 'chatgpt' | 'google' | 'glm' | 'gigachat' | 'api-key' | 'signed-out' | 'unknown'; status: string }
-export interface ProjectSummary { id: string; name: string; instructions?: string; directory: string; chatCount: number; roles?: ProjectRoleLabel[]; specialists?: string[]; libraries?: string[]; canRename?: boolean; chatCapabilities?: Omit<AgentSummary, 'id' | 'name' | 'description' | 'model'> & { model?: string } }
+export interface ProjectSummary extends FastkoreInstructionSettings { id: string; name: string; instructions?: string; directory: string; chatCount: number; roles?: ProjectRoleLabel[]; specialists?: string[]; libraries?: string[]; canRename?: boolean; chatCapabilities?: Omit<AgentSummary, 'id' | 'name' | 'description' | 'model'> & { model?: string } }
 export interface ChatSummary { id: string; title: string; updatedAt: string; messageCount: number; ownerId?: string; ownerName?: string; visibility?: 'private' | 'project'; linkedToFastkore?: true; pinned?: boolean }
 export const unassignedChatsLabel = 'Без проекта';
 export const sharedChatWaitMessage = 'Другой участник ждёт ответа в этом чате. Вы сможете написать, когда его запросы завершатся.';

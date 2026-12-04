@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fastkoreDefaults } from '../shared/fastkore-instructions.js';
+import { PLATFORM_OPERATING_INSTRUCTIONS } from '../server/agent-context.js';
 import { Store } from '../server/store.js';
 import { Workspace } from '../server/workspace.js';
 import { createApp } from '../server/app.js';
@@ -917,6 +919,66 @@ test('rules reach Codex; changing role instructions starts a fresh session and r
   } finally { await f.app.close(); }
 });
 
+test('chat route applies only the current project additions for executable ERP interfaces', async () => {
+  const f = await fixture();
+  try {
+    const base = '/api/projects/' + f.project.id;
+    const edit = (field: string, previous: string, instructions: string, token = f.admin) =>
+      f.req('PUT', base + '/instructions', token, { field, previous, instructions });
+    assert.equal((await edit('fastkoreMcpInstructions', '', 'Проект MCP', f.token)).statusCode, 403);
+    for (const [field, value] of Object.entries({ instructions: 'Общее задание', fastkoreMcpInstructions: 'Проект MCP', fastkoreCliInstructions: 'Проект CLI' })) {
+      assert.equal((await edit(field, '', value)).statusCode, 200);
+    }
+    assert.equal((await edit('fastkoreMcpInstructions', '', 'Другой текст')).statusCode, 409);
+    assert.equal((await edit('directory', '', 'wrong')).statusCode, 400);
+    const second = (await f.req('POST', '/api/projects', f.admin, { name: 'Второй проект' })).json();
+    await f.setProjectRoles(second.id, f.projectRoles);
+    const reopened = new Store(f.store.root);
+    try {
+      const saved = reopened.state.projects.find(p => p.id === f.project.id)!;
+      assert.equal(saved.fastkoreMcpInstructions, 'Проект MCP');
+      assert.equal(saved.fastkoreCliInstructions, 'Проект CLI');
+      assert.equal(saved.instructions, 'Общее задание');
+    } finally { await reopened.close(); }
+    let catalog: string[] = [];
+    f.workspace.prepareFastkoreTools = async () => ({ tools: {
+      definitions: catalog.map(name => ({ type: 'function', name, description: name, inputSchema: {} })),
+      call: async () => { throw Error('No ERP calls in prompt tests'); },
+    } });
+    const newRoute = async (id: string) => {
+      const url = '/api/projects/' + id + '/chats';
+      const chat = await f.req('POST', url, f.token, {});
+      assert.equal(chat.statusCode, 201, chat.body);
+      return url + '/' + chat.json().id + '/messages';
+    };
+    const route = await newRoute(f.project.id);
+    const send = async (url: string) => {
+      const run = await f.req('POST', url, f.token, { text: 'Проверь выборку' });
+      assert.equal(run.statusCode, 202, run.body);
+      await idle(f.workspace);
+      assert.equal(f.workspace.getRun(run.json().id).status, 'complete');
+      const call = f.calls.at(-1)!;
+      assert.ok(call.developerInstructions?.includes(PLATFORM_OPERATING_INSTRUCTIONS));
+      return call;
+    };
+    for (const mcp of [false, true]) for (const cli of [false, true]) {
+      catalog = [...(mcp ? ['fastkore_GetOrders', 'fastkore_GetMailEvents'] : []), cli ? 'fastkore_cli_execute' : 'fastkore_cli_describe'];
+      const { prompt } = await send(route);
+      for (const [text, count] of [[fastkoreDefaults.fastkoreMcpInstructions, +mcp], ['Проект MCP', +mcp],
+        [fastkoreDefaults.fastkoreCliInstructions, +cli], ['Проект CLI', +cli], ['Подтверждай доставку', +mcp]] as const) {
+        assert.equal(prompt.split(text).length - 1, count, text);
+      }
+    }
+    assert.doesNotMatch((await send(await newRoute(second.id))).prompt, /Проект MCP|Проект CLI|Общее задание/);
+    assert.equal((await edit('fastkoreMcpInstructions', 'Проект MCP', '')).statusCode, 200);
+    const cleared = await send(route);
+    assert.equal(cleared.sessionId, undefined);
+    assert.doesNotMatch(cleared.prompt, /Проект MCP/);
+    assert.ok(cleared.prompt.includes(fastkoreDefaults.fastkoreMcpInstructions));
+    assert.ok(cleared.prompt.includes('Проект CLI'));
+  } finally { await f.app.close(); }
+});
+
 test('editing or clearing the project brief refreshes the model session and retains chat history', async () => {
   const f = await fixture();
   try {
@@ -971,7 +1033,7 @@ test('Codex can consult a different specialist from the user recommendation', as
   try {
     const { id, revision, ...base } = f.workspace.corporate.data.profiles[0];
     const editor = { ...base, enabled: true, name: 'Редактор', description: 'Исправляет текст.', instructions: 'Исправляй опечатки.', toolIds: [] };
-    const reviewer = { ...base, enabled: true, name: 'Рецензент', description: 'Проверяет факты.', instructions: 'Проверяй факты.', toolIds: [],
+    const reviewer = { ...base, enabled: true, name: 'Рецензент', description: 'Проверяет факты.', instructions: 'Проверяй факты.', toolIds: ['fastkore'],
       icon: 'search', instructionFiles: [{ name: 'review.md', text: 'Сверяй даты.' }] };
     assert.equal((await f.req('PUT', '/api/admin/profiles/editor', f.admin, { ...editor, description: ' ' })).statusCode, 400);
     assert.equal((await f.req('PUT', '/api/admin/profiles/editor', f.admin, editor)).statusCode, 200);
@@ -980,6 +1042,11 @@ test('Codex can consult a different specialist from the user recommendation', as
     assert.equal(saved.json().icon, 'search');
     assert.deepEqual(saved.json().instructionFiles, reviewer.instructionFiles);
     const project = '/api/projects/' + f.project.id;
+    f.workspace.prepareFastkoreTools = async () => ({ tools: {
+      definitions: [{ type: 'function', name: 'fastkore_GetOrders', description: 'Заказы', inputSchema: {} }],
+      call: async () => { throw Error('No ERP calls in consultation fixture'); },
+    } });
+    assert.equal((await f.req('PUT', project + '/instructions', f.admin, { field: 'fastkoreMcpInstructions', instructions: 'Сверь партии', previous: '' })).statusCode, 200);
     const brief = 'Проверяй только условия поставки.';
     assert.equal((await f.req('PUT', project + '/instructions', f.admin, { instructions: brief, previous: '' })).statusCode, 200);
     const chat = (await f.req('POST', project + '/chats', f.token, {})).json();
@@ -1003,7 +1070,10 @@ test('Codex can consult a different specialist from the user recommendation', as
     assert.equal(f.calls[1].allowWrite, false);
     assert.equal(f.calls[1].ephemeral, true);
     assert.equal(f.calls[1].sessionId, undefined);
-    assert.deepEqual(f.calls[1].tools?.definitions.map(tool => tool.name), ['knowledge']);
+    assert.deepEqual(f.calls[1].tools?.definitions.map(tool => tool.name), ['fastkore_GetOrders', 'knowledge']);
+    assert.equal(f.calls[1].prompt.split('Сверь партии').length - 1, 1);
+    assert.ok(f.calls[1].prompt.includes(fastkoreDefaults.fastkoreMcpInstructions));
+    assert.ok(!f.calls[1].prompt.includes(fastkoreDefaults.fastkoreCliInstructions));
     assert.deepEqual(catalog[0], [
       { id: 'editor', name: editor.name, description: editor.description },
       { id: 'reviewer', name: reviewer.name, description: reviewer.description },
