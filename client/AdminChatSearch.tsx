@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { assistantName, assistantProjectId } from '../shared/types';
 import type { AdminChatFilter, AdminQuote, AdminSearchInput, AdminSearchPage } from '../shared/admin-chat-search';
+import { BarChart3, Search } from 'lucide-react';
 import { Select, type SelectOption } from './Select';
 import { WorkspaceDialog } from './WorkspaceDialog';
 import './admin-chat-search.css';
@@ -29,8 +30,20 @@ function groupChats(hits: AdminQuote[]) {
   }
   return groups;
 }
-export default function AdminChatSearch({request,projects,models,defaultModel}: {request:Request; projects:{id:string;name:string}[]; models:SelectOption[]; defaultModel:string}) {
-  const [model,setModel] = useState('');
+export default function AdminChatSearch({userId,request,projects,models,defaultModel}: {userId:string; request:Request; projects:{id:string;name:string}[]; models:SelectOption[]; defaultModel:string}) {
+  const modelKey = 'bridge-admin-chat-model:' + userId;
+  const [preferredModel,setPreferredModel] = useState(() => {
+    try { return localStorage.getItem(modelKey) ?? ''; }
+    catch { return ''; }
+  });
+  const model = models.some(option => option.value === preferredModel && !option.disabled) ? preferredModel : '';
+  function chooseModel(value: string) {
+    setPreferredModel(value);
+    try {
+      if (value) localStorage.setItem(modelKey,value);
+      else localStorage.removeItem(modelKey);
+    } catch { /* The current selection still works when browser storage is unavailable. */ }
+  }
   const [filter,setFilter] = useState(empty);
   const [question,setQuestion] = useState('');
   const [hits,setHits] = useState<AdminQuote[]>([]);
@@ -122,14 +135,14 @@ export default function AdminChatSearch({request,projects,models,defaultModel}: 
     <div className="admin-chat-model">
       <label htmlFor="chat-search-model">Модель</label>
       <Select id="chat-search-model" className="settings-select" label="Модель"
-        disabled={busy} value={model} onChange={setModel}
+        disabled={busy} value={model} onChange={chooseModel}
         options={[{value:'',label:'По умолчанию' + (defaultModel ? ' · ' + (models.find(m=>m.value===defaultModel)?.label ?? defaultModel) : '')},...models.filter(m=>m.value)]}/>
     </div>
     <form onSubmit={e=>{e.preventDefault();void run(false);}}>
       <div className="admin-chat-action-row">
         <input aria-label="Фраза, номер или описание ситуации" value={filter.query} maxLength={400} disabled={busy}
           placeholder="Фраза, номер или описание ситуации" onChange={e=>change('query',e.target.value)}/>
-        <button className="secondary" type="submit" disabled={busy}>Найти</button>
+        <button className="secondary" type="submit" disabled={busy}><Search size={16} aria-hidden="true" />Найти</button>
       </div>
       <div className="admin-chat-filters">
         <Select className="settings-select" label="Режим поиска" disabled={busy} value={filter.mode} onChange={v=>change('mode',v as AdminChatFilter['mode'])}
@@ -149,7 +162,7 @@ export default function AdminChatSearch({request,projects,models,defaultModel}: 
       <div className="admin-chat-action-row">
         <input id="admin-chat-question" disabled={busy} value={question} maxLength={1000} onChange={e=>setQuestion(e.target.value)}
           placeholder="Какие трудности возникали чаще всего?"/>
-        <button className="primary" type="submit" disabled={busy || !question.trim()}>Проанализировать</button>
+        <button className="secondary" type="submit" disabled={busy || !question.trim()}><BarChart3 size={16} aria-hidden="true" />Проанализировать</button>
       </div>
     </form>
     {busy && <button type="button" onClick={()=>current.current?.abort()}>Остановить</button>}
