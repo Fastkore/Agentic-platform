@@ -311,7 +311,7 @@ export class Workspace {
     this.corporate = new CorporateAccess(store, this.isolatedCodex);
     this.requestReviews = new RequestReviews(store, (rules, prompt, signal) => this.classifyRequest(rules, prompt, signal));
   }
-  private async classifyRequest(developerInstructions: string, prompt: string, cancel: AbortSignal) {
+  async classifyRequest(developerInstructions: string, prompt: string, cancel: AbortSignal) {
     this.executionAllowed();
     // Let already queued user turns start first. A review occupies one ordinary worker slot.
     while (this.reviewSlot || this.active.size >= this.executionConcurrency || this.queuedRuns.length) {

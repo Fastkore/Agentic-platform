@@ -1,0 +1,12 @@
+.admin-chat-search,.admin-chat-search form,.admin-chat-search label,.admin-chat-quote {display:grid;gap:.5rem}
+.admin-chat-search {gap:1rem;min-width:0}
+.admin-chat-search form>button,.admin-chat-search>button {justify-self:start}
+.admin-chat-filters {display:flex;flex-wrap:wrap;gap:.6rem;align-items:end}
+.admin-chat-filters>* {max-width:100%}
+.admin-chat-search input {min-width:0}
+.admin-chat-search article,.admin-chat-search details {padding:.55rem 0}
+.admin-chat-search h3 {margin:.25rem 0}
+.admin-chat-search summary {cursor:pointer}
+.admin-chat-quote {text-align:start;width:100%;margin:.35rem 0;overflow-wrap:anywhere}
+.admin-chat-dialog p {white-space:pre-wrap;overflow-wrap:anywhere;padding:.5rem}
+.admin-chat-dialog p[tabindex] {border-inline-start:3px solid currentColor}

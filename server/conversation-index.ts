@@ -58,10 +58,13 @@ export class ConversationIndex {
       ON CONFLICT(chat_id) DO UPDATE SET due=excluded.due;`;
     const published =
       "json_extract(NEW.payload,'$.status')='complete' AND length(trim(json_extract(NEW.payload,'$.text')))>0";
-    db.exec(`CREATE TRIGGER IF NOT EXISTS conversation_insert AFTER INSERT ON messages WHEN ${published} BEGIN ${changed} END;
-      CREATE TRIGGER IF NOT EXISTS conversation_update AFTER UPDATE ON messages WHEN ${published} AND
+    // SQLite applies the outer messages UPSERT conflict policy inside its update trigger.
+    // Remove the old queue entry explicitly before allocating the new sequence number.
+    db.exec(`DROP TRIGGER IF EXISTS conversation_update;
+      CREATE TRIGGER IF NOT EXISTS conversation_insert AFTER INSERT ON messages WHEN ${published} BEGIN ${changed} END;
+      CREATE TRIGGER IF NOT EXISTS conversation_update_v2 AFTER UPDATE ON messages WHEN ${published} AND
       (json_extract(OLD.payload,'$.text') IS NOT json_extract(NEW.payload,'$.text') OR json_extract(OLD.payload,'$.status') IS NOT json_extract(NEW.payload,'$.status'))
-      BEGIN ${changed} END;
+      BEGIN DELETE FROM conversation_changes WHERE message_id=NEW.id; ${changed} END;
       CREATE TRIGGER IF NOT EXISTS conversation_remove AFTER DELETE ON chats BEGIN
         DELETE FROM conversation_topics WHERE chat_id=OLD.id;
         DELETE FROM conversation_cards WHERE chat_id=OLD.id;

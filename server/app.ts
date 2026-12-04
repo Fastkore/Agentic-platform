@@ -24,6 +24,8 @@ import { assistantAvatars, assistantName, assistantProjectId, maxProjectInstruct
 import type { AssistantSettings, DictationModelId, FastkoreConnectionCheck, InterfaceScale } from '../shared/types.js';
 import { fastkoreChatTitle, fastkoreExecutionContext, parseFastkoreContext } from '../shared/fastkore-context.js';
 import { canReadChatAttachment, chatFileEntries } from '../shared/chat-attachments.js';
+import { searchAdminPage } from './admin-chat-analysis.js';
+import type { AdminSearchInput } from '../shared/admin-chat-search.js';
 import { ConversationSearch } from './conversation-search.js';
 import { chatBinding, fastkoreChatSessionMatches, matchesFastkoreChat, migrateFastkoreChatBindings, parentFastkoreChatBindings } from './fastkore-chat.js';
 import { FastkoreMcp, isReadOnlyMcpTool } from './fastkore-mcp.js';
@@ -555,6 +557,29 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   },request=>conversations.search(principal(request),request.body.query,parseFastkoreContext(request.body.context) ?? undefined));
   app.get<{Params:{chatId:string;messageId:string}}>('/api/conversations/:chatId/messages/:messageId',request=>
     conversations.resolve(principal(request),request.params));
+  app.post<{Body: AdminSearchInput}>('/api/admin/chat-search', {
+    schema: { body: object({
+      query: {type:'string',maxLength:400}, mode:{enum:['text','meaning']}, project:{type:'string',maxLength:128},
+      role:{enum:['','user','assistant']}, since:{anyOf:[{const:''},{type:'string',format:'date-time'}]},
+      until:{anyOf:[{const:''},{type:'string',format:'date-time'}]}, question:{type:'string',maxLength:1000},
+      chatIds:{type:'array',maxItems:100,items:string(128)}, after:{type:'integer',minimum:0}, through:{type:'integer',minimum:0},
+      labels:{type:'array',maxItems:80,items:string(240)}
+    },['query','mode','project','role','since','until']) }
+  }, async request => {
+    const actor = localAdmin(request);
+    if (!request.body.after) workspace.store.recordAudit({actorId:actor.id,action:request.body.question ? 'chat.analysis' : 'chat.search',targetId:'conversations'});
+    const page = await searchAdminPage(workspace.store.adminChats,request.body,
+      (rules,input,signal) => workspace.classifyRequest(rules,input,signal),request.signal);
+    localAdmin(request);
+    return page;
+  });
+  app.get<{Params:{chatId:string;id:string}}>('/api/admin/chat-search/:chatId/:id', async request => {
+    const actor = localAdmin(request);
+    const {chatId,id} = request.params;
+    const messages = workspace.store.adminChats.context(chatId,id);
+    workspace.store.recordAudit({actorId:actor.id,action:'chat.source.open',targetId:id,details:{chatId}});
+    return messages;
+  });
   const authDetails = (p: Principal, token: string): FastkoreAuthentication => ({
     source: 'fastkore', installationId: p.credential.installationId!, externalUserId: p.credential.externalUserId!,
     expiresAt: p.credential.expiresAt!, csrfToken: csrfFor(token), canChangePassword: false, roles: p.credential.externalRoles,

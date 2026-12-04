@@ -45,6 +45,7 @@ import { formatFilterNode, type FastkoreFilterDisplay } from '../shared/fastkore
 
 const AccountPanel = lazy(() => import('./AccessPanel').then(module => ({ default: module.AccountPanel })));
 const TeamPanel = lazy(() => import('./AccessPanel').then(module => ({ default: module.TeamPanel })));
+const AdminChatSearch = lazy(() => import('./AdminChatSearch'));
 const AuditPanel = lazy(() => import('./AuditPanel').then(module => ({ default: module.AuditPanel })));
 const ErpRolesPanel = lazy(() => import('./ErpRolesPanel').then(module => ({ default: module.ErpRolesPanel })));
 const SpecialistsPanel = lazy(() => import('./SpecialistsPanel').then(module => ({ default: module.SpecialistsPanel })));
@@ -98,6 +99,7 @@ const settingsSections = {
   agent: { label: 'Общие инструкции', icon: FileText },
   knowledgeFastkore: { label: 'Справка по Fastkore', icon: FileText },
   knowledgeCompany: { label: 'База знаний о компании', icon: Folder },
+  chatSearch: { label: 'Поиск по чатам', icon: Search },
   audit: { label: 'Журнал доступа', icon: ClipboardList },
   usage: { label: 'Использование', icon: BarChart3 },
   fastkore: { label: 'Вход из Fastkore', icon: Link2 },
@@ -461,7 +463,7 @@ function App() {
   const canManageProjects = canManageSettings;
   const canAttachProjectDirectory = canManageProjects && authSource === 'local';
   const visibleSettingsSections = (Object.keys(settingsSections) as SettingsSection[]).filter(section =>
-    canManageSettings || section === 'personal');
+    section === 'chatSearch' ? canManageSettings && authSource === 'local' : canManageSettings || section === 'personal');
   const instructionSettings = settingsSection === 'personal' || settingsSection === 'employeeInstructions';
   const standaloneInstructions = instructionSettings && !canManageSettings;
   const relatedPanelOpen = panel === 'related';
@@ -2298,6 +2300,7 @@ function App() {
             onChanged={() => { void api<Status>('/api/status').then(setStatus).catch(() => {}); }} />}
           {settingsSection === 'library' && <LibraryPanel request={api} isAdmin={isAdmin} initialAccountsProvider={initialAccountsProvider} />}
           {settingsSection === 'profiles' && <SpecialistsPanel request={api} initialProfileId={initialSpecialistId} />}
+          {settingsSection === 'chatSearch' && <AdminChatSearch request={api} projects={projects} />}
           {settingsSection === 'audit' && <AuditPanel request={api} renderHistory={renderHistory} />}
           {settingsSection === 'usage' && <UsagePanel request={api} />}
           {settingsSection === 'fastkore' && <FastkorePanel request={api} currentInstallationOnly={authSource === 'fastkore'} />}

@@ -11,6 +11,7 @@ import { shortUserName, userInitials } from './user-name';
 
 type Request = <T>(url: string, init?: RequestInit) => Promise<T>;
 const labels: Record<string, string> = {
+  'chat.search': 'Поиск по всем чатам', 'chat.analysis': 'Анализ переписки', 'chat.source.open': 'Просмотр источника из поиска',
   'review.settings.update': 'Изменены правила проверки', 'review.scan': 'Начата проверка обращений',
   'review.dialogue.open': 'Открыт диалог для разбора', 'review.decision': 'Сохранено решение по запросу',
   setup: 'Настройка руководителя', 'user.create': 'Создан пользователь', 'sso.user.create': 'Создан пользователь',
