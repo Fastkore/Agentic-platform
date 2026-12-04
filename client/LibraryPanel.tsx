@@ -80,7 +80,7 @@ export function FolderForm({ request, draft, setDraft, isAdmin, disabled, cloud 
 export function LibraryRemovalDialog({ title, name, description, cancel, confirm }: {
   title: string; name: string; description: string; cancel: () => void; confirm: () => void;
 }) {
-  return <WorkspaceDialog title={title + ' «' + name + '»?'} className="workspace-chat-rename" closeOnBackdrop={false} close={cancel}>
+  return <WorkspaceDialog title={title + ' «' + name + '»?'} className="workspace-chat-rename" close={cancel}>
     <p>{description}</p>
     <div className="settings-dialog-actions">
       <button type="button" className="secondary" data-dialog-focus onClick={cancel}><X size={16} aria-hidden="true" />Отмена</button>
@@ -232,7 +232,7 @@ export function CreateLibraryForm({ kind, request, pending, submit, cancel, proj
         </button>}</div>}
   </form>;
   return kind === 'external'
-    ? <WorkspaceDialog title={folderStep ? 'Выберите папку' : 'Внешняя библиотека'} className="external-library-dialog" closeOnBackdrop={false} close={() => { if (!pending) cancel(); }}>{form}</WorkspaceDialog>
+    ? <WorkspaceDialog title={folderStep ? 'Выберите папку' : 'Внешняя библиотека'} className="external-library-dialog" close={() => { if (!pending) cancel(); }}>{form}</WorkspaceDialog>
     : form;
 }
 
@@ -424,7 +424,7 @@ export function LibraryPanel({ request, isAdmin, initialAccountsProvider }: { re
         cancel={() => setRemoveAccount(undefined)} confirm={() => { setRemoveAccount(undefined); void act(async () => {
           await request('/api/library/external/accounts/' + removeAccount.id, { method: 'DELETE' }); await loadAccounts();
         }, 'Аккаунт отключён.'); }} />}
-      {addAccount && <WorkspaceDialog title="Подключить аккаунт" className="external-library-dialog" closeOnBackdrop={false} close={() => setAddAccount(false)}>
+      {addAccount && <WorkspaceDialog title="Подключить аккаунт" className="external-library-dialog" close={() => setAddAccount(false)}>
         <div className="library-form"><label htmlFor="account-provider">Сервис</label>
           <Select id="account-provider" className="settings-select" options={options(externalLabels)} value={accountProvider} onChange={v => setAccountProvider(v as ExternalProvider)} />
           <ExternalLibraryPicker key={accountProvider} provider={accountProvider} request={request} onSelect={() => {}} accountSaved={() => {

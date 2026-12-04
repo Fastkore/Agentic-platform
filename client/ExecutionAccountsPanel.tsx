@@ -11,7 +11,13 @@ const providerLabel = (provider: ExecutionProvider) => provider === 'antigravity
 const usesKey = (provider: ExecutionProvider) => provider === 'glm' || provider === 'gigachat';
 const accountName = (account: ExecutionAccount) => account.provider === 'codex' && account.id === 'default' && account.name === 'Основной Codex' ? 'ChatGPT' : account.name;
 // The Gemini CLI type is omitted on purpose: Google has retired it and new logins cannot work.
-const createOptions = [{ value: 'codex', label: 'ChatGPT' }, { value: 'antigravity', label: 'Antigravity CLI · Google' }, { value: 'glm', label: 'GLM · Z.ai (ключ)' }, { value: 'gigachat', label: 'GigaChat · Сбер (ключ)' }];
+const createOptions = [
+  { value: 'cloudru', label: 'GigaChat 4 · Cloud.ru (ключ)' },
+  { value: 'codex', label: 'ChatGPT' },
+  { value: 'antigravity', label: 'Antigravity CLI · Google' },
+  { value: 'glm', label: 'GLM · Z.ai (ключ)' },
+  { value: 'gigachat', label: 'GigaChat · Сбер (ключ)' },
+];
 const gigaChatScopeOptions = [
   { value: 'CLOUD_RU', label: 'Cloud.ru · Foundation Models' },
   { value: 'GIGACHAT_API_PERS', label: 'Физлицо · PERS' },
@@ -70,7 +76,7 @@ export function ExecutionAccountsPanel({ request, busy, changed }: { request: Re
     setWizard(current => current?.id === id ? { ...current, submitted: true } : current);
   }
   const wizardAccount = wizard?.id ? data?.accounts.find(item => item.id === wizard.id) : undefined;
-  const scope = wizard?.scope ?? wizardAccount?.scope ?? 'GIGACHAT_API_PERS';
+  const scope = wizard?.scope ?? wizardAccount?.scope ?? 'CLOUD_RU';
   return <section className="setting-section execution-accounts">
     <div className="settings-section-heading"><h3>Аккаунты исполнителей</h3>
       <button type="button" className="workspace-icon" aria-label="Обновить аккаунты" disabled={working}
@@ -117,21 +123,23 @@ export function ExecutionAccountsPanel({ request, busy, changed }: { request: Re
     </li>)}</ul>
     <div className="settings-actions">
       <button type="button" className="secondary" disabled={working || (data?.accounts.length ?? 0) >= 20}
-        onClick={() => { setError(''); setAuthorizationCodes({}); setAccountKey(''); setWizard({ provider: 'codex', name: '' }); }}><Plus size={15} />Добавить аккаунт</button>
+        onClick={() => { setError(''); setAuthorizationCodes({}); setAccountKey(''); setWizard({ provider: 'gigachat', scope: 'CLOUD_RU', name: '' }); }}><Plus size={15} />Добавить аккаунт</button>
     </div>
     {error && !wizard && <p className="inline-error" role="alert">{error}</p>}
     {wizard && <WorkspaceDialog title={wizard.id ? 'Подключение: ' + wizard.name : 'Новый аккаунт исполнителя'} className="account-wizard" close={() => { setAccountKey(''); setWizard(null); }}>
       {error && <p className="inline-error" role="alert">{error}</p>}
       {!wizard.id && <div className="setting-section">
         <label htmlFor="account-wizard-type">Тип исполнителя</label>
-        <Select id="account-wizard-type" className="settings-select" value={wizard.provider} onChange={value => setWizard({ ...wizard, provider: value as ExecutionProvider })} options={createOptions} />
+        <Select id="account-wizard-type" className="settings-select" value={wizard.scope === 'CLOUD_RU' ? 'cloudru' : wizard.provider}
+          onChange={value => setWizard({ ...wizard, provider: value === 'cloudru' ? 'gigachat' : value as ExecutionProvider,
+            scope: value === 'cloudru' ? 'CLOUD_RU' : value === 'gigachat' ? 'GIGACHAT_API_PERS' : undefined })} options={createOptions} />
         <label htmlFor="account-wizard-name">Название</label>
         <input id="account-wizard-name" maxLength={100} value={wizard.name} onChange={e => setWizard({ ...wizard, name: e.target.value })} placeholder="Например, рабочий аккаунт" />
         <div className="settings-actions">
           <button type="button" className="primary" disabled={working || !wizard.name.trim()} onClick={() => void action(async () => {
             const account = await request<ExecutionAccount>(endpoint, { method: 'POST', body: JSON.stringify({ name: wizard.name.trim(), provider: wizard.provider }) });
             setData(current => ({ ...current, accounts: [...(current?.accounts ?? []), { ...account, active: false, signedIn: false }] }));
-            setWizard(current => current && { id: account.id, provider: account.provider, name: account.name });
+            setWizard({ id: account.id, provider: account.provider, name: account.name, scope: wizard.scope });
             if (account.provider === 'codex') await startLogin(account.id);
           })}>{wizard.provider === 'codex' ? <><LogIn size={16} aria-hidden="true" />Получить код</> : <>Далее<ArrowRight size={16} aria-hidden="true" /></>}</button>
           <button type="button" className="secondary" onClick={() => setWizard(null)}><X size={16} aria-hidden="true" />Отмена</button>
