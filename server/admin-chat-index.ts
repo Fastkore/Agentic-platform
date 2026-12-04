@@ -7,6 +7,7 @@ export type AdminRow = AdminQuote & { seq: number; text: string };
 const visible = "json_extract(NEW.payload,'$.status')='complete' AND length(trim(json_extract(NEW.payload,'$.text')))>0";
 const corpus = `FROM messages m JOIN chats c ON c.id=m.parent LEFT JOIN projects p ON p.id=c.parent`;
 const liveProject = "(c.parent=? OR (p.id IS NOT NULL AND json_extract(p.payload,'$.deletedAt') IS NULL))";
+const chatInstallation = "coalesce(json_extract(c.payload,'$.assistantInstallationId'),json_extract(c.payload,'$.fastkoreBinding.installationId'),json_extract(c.payload,'$.fastkoreHistory.binding.installationId'))";
 const columns = `m.rowid seq,m.id,m.parent chatId,json_extract(c.payload,'$.title') title,
   coalesce(json_extract(p.payload,'$.name'),?) project,json_extract(m.payload,'$.role') role,
   json_extract(m.payload,'$.createdAt') date,json_extract(m.payload,'$.text') text`;
@@ -32,13 +33,14 @@ export class AdminChatIndex {
   }
   watermark() { return Number(this.db.prepare('SELECT max(rowid) AS top FROM messages').get()?.top ?? 0); }
 
-  rows(input: AdminSearchInput, through: number, limit: number) {
+  rows(input: AdminSearchInput, through: number, limit: number, installation?: string) {
     const predicates = [liveProject, 'm.rowid>?', 'm.rowid<=?'];
     const args: SQLInputValue[] = [assistantProjectId, input.after ?? 0, through];
     for (const [clause, value] of [
       ['c.parent=?', input.project], ["json_extract(m.payload,'$.role')=?", input.role],
       ["json_extract(m.payload,'$.createdAt')>=?", input.since], ["json_extract(m.payload,'$.createdAt')<?", input.until]
     ]) if (value) { predicates.push(clause); args.push(value); }
+    if (installation !== undefined) { predicates.push(chatInstallation+'=?'); args.push(installation); }
     if (input.chatIds) {
       predicates.push('m.parent IN (SELECT value FROM json_each(?))');
       args.push(JSON.stringify(input.chatIds));
@@ -57,9 +59,9 @@ export class AdminChatIndex {
       JOIN admin_message_text ON admin_message_text.rowid=m.rowid
       WHERE ${predicates.join(' AND ')} ORDER BY m.rowid LIMIT ?`).all(assistantName,...args,limit) as unknown as AdminRow[];
   }
-  context(chatId: string, id: string) {
+  context(chatId: string, id: string, installation?: string) {
     const rows = this.db.prepare(`SELECT ${columns} ${corpus} JOIN admin_message_text ON admin_message_text.rowid=m.rowid
-      WHERE ${liveProject} AND m.parent=? ORDER BY m.position`).all(assistantName,assistantProjectId,chatId) as unknown as AdminRow[];
+      WHERE ${liveProject} AND m.parent=? AND (? IS NULL OR ${chatInstallation}=?) ORDER BY m.position`).all(assistantName,assistantProjectId,chatId,installation ?? null,installation ?? null) as unknown as AdminRow[];
     if (!rows.some(row => row.id === id)) throw new BridgeError('Реплика больше недоступна.',404);
     return rows.map(({seq,text,...row}) => ({ ...row, excerpt: text }));
   }

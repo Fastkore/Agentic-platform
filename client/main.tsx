@@ -463,16 +463,16 @@ function App() {
   const canManageProjects = canManageSettings;
   const canAttachProjectDirectory = canManageProjects && authSource === 'local';
   const visibleSettingsSections = (Object.keys(settingsSections) as SettingsSection[]).filter(section =>
-    section === 'chatSearch' ? canManageSettings && authSource === 'local' : canManageSettings || section === 'personal');
+    canManageSettings || section === 'personal');
   const instructionSettings = settingsSection === 'personal' || settingsSection === 'employeeInstructions';
   const standaloneInstructions = instructionSettings && !canManageSettings;
   const relatedPanelOpen = panel === 'related';
   useEffect(() => {
     if (!loggedIn || !canManageSettings || setupRequired || openedFastkoreSettings.current) return;
     const requested = new URLSearchParams(location.search).get('settings');
-    if (!(requested === 'fastkore' && authSource === 'local') && !(requested === 'team' && erpAuth?.browserSettings)) return;
+    if (requested !== 'chatSearch' && !(requested === 'fastkore' && authSource === 'local') && !(requested === 'team' && erpAuth?.browserSettings)) return;
     openedFastkoreSettings.current = true;
-    setSettingsSection(requested === 'fastkore' ? 'fastkore' : 'team');
+    setSettingsSection(requested === 'chatSearch' ? 'chatSearch' : requested === 'fastkore' ? 'fastkore' : 'team');
     setPanel('settings');
   }, [loggedIn, canManageSettings, authSource, erpAuth?.browserSettings, setupRequired]);
   const theme = inFastkore ? erpTheme?.theme ?? initialErpTheme : browserTheme;
@@ -2300,7 +2300,7 @@ function App() {
             onChanged={() => { void api<Status>('/api/status').then(setStatus).catch(() => {}); }} />}
           {settingsSection === 'library' && <LibraryPanel request={api} isAdmin={isAdmin} initialAccountsProvider={initialAccountsProvider} />}
           {settingsSection === 'profiles' && <SpecialistsPanel request={api} initialProfileId={initialSpecialistId} />}
-          {settingsSection === 'chatSearch' && <AdminChatSearch request={api} projects={projects} />}
+          {settingsSection === 'chatSearch' && <AdminChatSearch request={api} projects={projects} models={serverModels} defaultModel={serverModel} erp={authSource === 'fastkore'} />}
           {settingsSection === 'audit' && <AuditPanel request={api} renderHistory={renderHistory} />}
           {settingsSection === 'usage' && <UsagePanel request={api} />}
           {settingsSection === 'fastkore' && <FastkorePanel request={api} currentInstallationOnly={authSource === 'fastkore'} />}

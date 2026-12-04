@@ -216,6 +216,9 @@ test('a linked Fastkore administrator can open browser settings with a one-time 
     const browser = (await f.req('GET', '/api/auth/browser-session', cookie)).json();
     assert.equal(browser.user.id, parent.user.id);
     assert.equal(browser.authentication.browserSettings, true);
+    const searchInput = {query:'',mode:'text',role:'',project:'',since:'',until:''};
+    assert.equal((await f.req('POST','/api/admin/chat-search',parent.cookie,searchInput)).statusCode,403);
+    assert.equal((await f.req('POST','/api/admin/chat-search',cookie,searchInput)).statusCode,200);
     assert.equal(browser.authentication.canOpenBrowserSettings, false);
     assert.ok(Date.parse(browser.authentication.expiresAt) <= Date.parse(auth.expiresAt));
     assert.equal((await f.req('POST', issuePath, cookie, {})).statusCode, 403);

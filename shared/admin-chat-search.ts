@@ -28,5 +28,6 @@ export interface AdminSearchInput extends AdminChatFilter {
   after?: number;
   through?: number;
   question?: string;
+  model?: string;
   labels?: string[];
 }

@@ -311,7 +311,8 @@ export class Workspace {
     this.corporate = new CorporateAccess(store, this.isolatedCodex);
     this.requestReviews = new RequestReviews(store, (rules, prompt, signal) => this.classifyRequest(rules, prompt, signal));
   }
-  async classifyRequest(developerInstructions: string, prompt: string, cancel: AbortSignal) {
+  async classifyRequest(developerInstructions: string, prompt: string, cancel: AbortSignal, selectedModel?: string) {
+    if (selectedModel) await this.validateModel(selectedModel);
     this.executionAllowed();
     // Let already queued user turns start first. A review occupies one ordinary worker slot.
     while (this.reviewSlot || this.active.size >= this.executionConcurrency || this.queuedRuns.length) {
@@ -323,7 +324,7 @@ export class Workspace {
     let directory: string | undefined;
     try {
       this.corporate.profile(undefined);
-      const model = this.store.state.settings.model || undefined;
+      const model = selectedModel || this.store.state.settings.model || undefined;
       const signal = AbortSignal.any([cancel, AbortSignal.timeout(120_000)]);
       const { cliPath, info } = await this.requireChatGPT(signal, model);
       directory = await mkdtemp(path.join(tmpdir(), 'bridge-request-review-'));

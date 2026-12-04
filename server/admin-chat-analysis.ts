@@ -14,11 +14,11 @@ function quote(row: AdminRow, excerpt = row.excerpt) {
   const { seq, text, ...source } = row;
   return { ...source, excerpt };
 }
-export async function searchAdminPage(index: AdminChatIndex, input: AdminSearchInput, classify: Classify, signal: AbortSignal): Promise<AdminSearchPage> {
+export async function searchAdminPage(index: AdminChatIndex, input: AdminSearchInput, classify: Classify, signal: AbortSignal, installation?: string): Promise<AdminSearchPage> {
   const ai = !!input.question?.trim() || (input.mode === 'meaning' && !!input.query.trim());
   const through = input.through ?? index.watermark();
   const limit = ai ? 16 : 100;
-  const rows = index.rows(input,through,limit+1);
+  const rows = index.rows(input,through,limit+1,installation);
   const more = rows.length > limit;
   if (more) rows.pop();
   const result: AdminSearchPage = { scanned: rows.length, scannedChats:[...new Set(rows.map(row=>row.chatId))], next: more ? rows.at(-1)!.seq : null, through,

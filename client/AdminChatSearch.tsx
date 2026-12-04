@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { assistantName, assistantProjectId } from '../shared/types';
 import type { AdminChatFilter, AdminQuote, AdminSearchInput, AdminSearchPage } from '../shared/admin-chat-search';
-import { Select } from './Select';
+import { Select, type SelectOption } from './Select';
 import { WorkspaceDialog } from './WorkspaceDialog';
 import './admin-chat-search.css';
 
@@ -29,7 +29,8 @@ function groupChats(hits: AdminQuote[]) {
   }
   return groups;
 }
-export default function AdminChatSearch({request,projects}: {request:Request; projects:{id:string;name:string}[]}) {
+export default function AdminChatSearch({request,projects,models,defaultModel,erp}: {request:Request; projects:{id:string;name:string}[]; models:SelectOption[]; defaultModel:string; erp:boolean}) {
+  const [model,setModel] = useState('');
   const [filter,setFilter] = useState(empty);
   const [question,setQuestion] = useState('');
   const [hits,setHits] = useState<AdminQuote[]>([]);
@@ -69,7 +70,7 @@ export default function AdminChatSearch({request,projects}: {request:Request; pr
     try {
       while (!ids || offset<ids.length) {
         const input: AdminSearchInput = { ...filter, since:boundary(filter.since,false),until:boundary(filter.until,true),
-          after,through,question:analysis ? question.trim() : undefined, labels:[...topics.keys()].slice(0,80) };
+          after,through,model:model || undefined,question:analysis ? question.trim() : undefined, labels:[...topics.keys()].slice(0,80) };
         if (ids) {
           input.chatIds = ids.slice(offset,offset+100);
           input.query = ''; input.mode = 'text';
@@ -118,7 +119,11 @@ export default function AdminChatSearch({request,projects}: {request:Request; pr
     return {label,refs,count:groupChats(refs).size};
   }).sort((a,b)=>b.count-a.count);
   return <div className="admin-chat-search">
-    <p>Поиск охватывает проектные и личные чаты, включая архив и переписку с личным ассистентом.</p>
+    <p>{erp ? 'Поиск по чатам текущей установки Fastkore, включая архив.' : 'Поиск охватывает проектные и личные чаты, включая архив и переписку с личным ассистентом.'}</p>
+    <label htmlFor="chat-search-model">Модель для смыслового поиска и аналитики</label>
+    <Select id="chat-search-model" className="settings-select" label="Модель для смыслового поиска и аналитики"
+      disabled={busy} value={model} onChange={setModel}
+      options={[{value:'',label:'По умолчанию' + (defaultModel ? ' · ' + (models.find(m=>m.value===defaultModel)?.label ?? defaultModel) : '')},...models.filter(m=>m.value)]}/>
     <form onSubmit={e=>{e.preventDefault();void run(false);}}>
       <label>Фраза, номер или описание ситуации<input value={filter.query} maxLength={400} disabled={busy}
         placeholder="Например, «заказ 184»" onChange={e=>change('query',e.target.value)}/></label>

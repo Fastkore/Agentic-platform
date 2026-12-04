@@ -557,26 +557,33 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   },request=>conversations.search(principal(request),request.body.query,parseFastkoreContext(request.body.context) ?? undefined));
   app.get<{Params:{chatId:string;messageId:string}}>('/api/conversations/:chatId/messages/:messageId',request=>
     conversations.resolve(principal(request),request.params));
+  function chatSearchScope(request: FastifyRequest) {
+    const actor = settingsAdmin(request);
+    const {credential} = principal(request);
+    const installation = credential.source === 'fastkore' ? credential.installationId : undefined;
+    if (credential.source === 'fastkore' && !installation) throw new BridgeError('Установка Fastkore не определена.',403);
+    return {actor,installation};
+  }
   app.post<{Body: AdminSearchInput}>('/api/admin/chat-search', {
     schema: { body: object({
       query: {type:'string',maxLength:400}, mode:{enum:['text','meaning']}, project:{type:'string',maxLength:128},
       role:{enum:['','user','assistant']}, since:{anyOf:[{const:''},{type:'string',format:'date-time'}]},
-      until:{anyOf:[{const:''},{type:'string',format:'date-time'}]}, question:{type:'string',maxLength:1000},
+      until:{anyOf:[{const:''},{type:'string',format:'date-time'}]}, question:{type:'string',maxLength:1000}, model:string(128),
       chatIds:{type:'array',maxItems:100,items:string(128)}, after:{type:'integer',minimum:0}, through:{type:'integer',minimum:0},
       labels:{type:'array',maxItems:80,items:string(240)}
     },['query','mode','project','role','since','until']) }
   }, async request => {
-    const actor = localAdmin(request);
+    const {actor,installation} = chatSearchScope(request);
     if (!request.body.after) workspace.store.recordAudit({actorId:actor.id,action:request.body.question ? 'chat.analysis' : 'chat.search',targetId:'conversations'});
     const page = await searchAdminPage(workspace.store.adminChats,request.body,
-      (rules,input,signal) => workspace.classifyRequest(rules,input,signal),request.signal);
-    localAdmin(request);
+      (rules,input,signal) => workspace.classifyRequest(rules,input,signal,request.body.model),request.signal,installation);
+    settingsAdmin(request);
     return page;
   });
   app.get<{Params:{chatId:string;id:string}}>('/api/admin/chat-search/:chatId/:id', async request => {
-    const actor = localAdmin(request);
+    const {actor,installation} = chatSearchScope(request);
     const {chatId,id} = request.params;
-    const messages = workspace.store.adminChats.context(chatId,id);
+    const messages = workspace.store.adminChats.context(chatId,id,installation);
     workspace.store.recordAudit({actorId:actor.id,action:'chat.source.open',targetId:id,details:{chatId}});
     return messages;
   });

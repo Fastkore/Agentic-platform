@@ -31,10 +31,12 @@ test('local administrator searches historical private messages and gets cited an
       {id:original.id,quote:'Нажал ещё раз',themes:['Повторная отправка']},
       {id:'unknown',quote:'Выдумано',themes:['Ложный вывод']},
     ]);
-    const report = await search({...filter,mode:'meaning',query:'Сомнение в отправке',question:'Что пошло не так?'});
+    f.workspace.models = async()=>({source:'codex',fetchedAt:new Date().toISOString(),models:[{id:'test-model',name:'Test',description:'',isDefault:true}]});
+    const report = await search({...filter,mode:'meaning',model:'test-model',query:'Сомнение в отправке',question:'Что пошло не так?'});
     assert.equal(report.statusCode,200,report.body);
     assert.deepEqual(report.json().themes,[{label:'Повторная отправка',ids:[original.id]}]);
     assert.equal(report.json().hits[0].excerpt,'Нажал ещё раз');
+    assert.equal(f.calls.at(-1)?.model,'test-model');
     assert.ok(report.json().next);
     assert.deepEqual((await search({...filter,mode:'meaning',query:'Сомнение',through:report.json().through,after:report.json().next})).json().hits,[]);
     original.text='Исправленная запись.';
@@ -54,6 +56,11 @@ test('existing messages are indexed exactly once on upgrade',()=>{
     for (let i=0;i<2;i++) {
       const index = new AdminChatIndex(db);
       assert.deepEqual(index.rows(filter,index.watermark(),10).map(row=>row.id),['m']);
+      db.prepare('UPDATE chats SET payload=?').run(JSON.stringify({fastkoreBinding:{installationId:'A'}}));
+      assert.deepEqual(index.rows(filter,index.watermark(),10,'A').map(row=>row.id),['m']);
+      assert.deepEqual(index.rows(filter,index.watermark(),10,'B'),[]);
+      assert.throws(()=>index.context('c','m','B'));
+      assert.equal(index.context('c','m','A')[0].id,'m');
     }
   } finally {db.close();}
 });
