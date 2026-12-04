@@ -5,7 +5,7 @@ import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { getCACertificates } from 'node:tls';
-import { gigaChatScopes, type GigaChatScope } from '../shared/execution-accounts.js';
+import { cloudGigaChatModel, gigaChatScopes, type GigaChatScope } from '../shared/execution-accounts.js';
 import type { CliInfo, CodexLimits, ModelCatalog, Usage } from '../shared/types.js';
 import type { CodexEvent, CodexRequest, CodexRunner } from './codex.js';
 import type { CodexToolResult } from './codex-tools.js';
@@ -13,6 +13,7 @@ import { BridgeError } from './store.js';
 import { describeToolContext } from './tool-context.js';
 
 const api = 'https://api.giga.chat/v1';
+const cloudApi = 'https://foundation-models.api.cloud.ru/v1';
 const oauth = 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth';
 const defaultModel = 'GigaChat-2-Max';
 const modelId = /^GigaChat(?:[.:-][a-zA-Z0-9.:-]+)?$/;
@@ -35,14 +36,14 @@ export async function readGigaChatCredentials(home: string): Promise<Credentials
 }
 
 async function requestGigaChat(url: string, headers: Record<string, string>, signal: AbortSignal, body?: string | Buffer) {
-  const ca = await readFile(path.resolve('deploy/gigachat-ca.crt'), 'utf8').catch(() => {
+  const ca = url.startsWith(cloudApi + '/') ? undefined : await readFile(path.resolve('deploy/gigachat-ca.crt'), 'utf8').catch(() => {
     throw unavailable('файл сертификатов НУЦ Минцифры недоступен в воркере.');
   });
   signal.throwIfAborted();
   return new Promise<IncomingMessage>((resolve, reject) => {
     const request = httpsRequest(url, { method: body === undefined ? 'GET' : 'POST', headers: {
       ...headers, ...(body === undefined ? {} : { 'content-length': String(Buffer.byteLength(body)) }),
-    }, signal, ca: [...getCACertificates('default'), ca] }, resolve);
+    }, signal, ca: ca ? [...getCACertificates('default'), ca] : undefined }, resolve);
     request.on('error', error => {
       if (signal.aborted) return reject(signal.reason);
       const code = (error as NodeJS.ErrnoException).code;
@@ -76,7 +77,13 @@ function requireSuccess(response: IncomingMessage, operation: string) {
   throw unavailable(`${operation}: HTTP ${status}.${hint}`);
 }
 
-function modelCatalog(ids: unknown[]): ModelCatalog {
+function modelCatalog(ids: unknown[], cloud: boolean): ModelCatalog {
+  if (cloud) {
+    if (!ids.includes(cloudGigaChatModel)) throw unavailable('модель ' + cloudGigaChatModel + ' недоступна этому ключу Cloud.ru.');
+    return { source: 'gigachat', fetchedAt: new Date().toISOString(), models: [
+      { id: cloudGigaChatModel, name: 'GigaChat 4 708B · Cloud.ru', description: 'Evolution Foundation Models', isDefault: true },
+    ] };
+  }
   const models = [...new Set(ids.filter((id): id is string => typeof id === 'string' && modelId.test(id)))];
   if (!models.length) throw unavailable('аккаунт не вернул моделей для генерации.');
   const preferred = [defaultModel, 'GigaChat-Max', 'GigaChat-2-Pro', 'GigaChat-Pro', 'GigaChat'].find(id => models.includes(id)) ?? models[0];
@@ -151,7 +158,9 @@ export class GigaChatClient implements CodexRunner {
   }
 
   async setKey(key: string, scope: GigaChatScope) {
-    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(key) || !/^[^:\s]+:[^:\s]+$/.test(Buffer.from(key, 'base64').toString())) {
+    if (scope === 'CLOUD_RU') {
+      if (!/^[!-~]{1,2048}$/.test(key)) throw new BridgeError('Укажите API-ключ Cloud.ru Foundation Models.');
+    } else if (!/^[A-Za-z0-9+/]+={0,2}$/.test(key) || !/^[^:\s]+:[^:\s]+$/.test(Buffer.from(key, 'base64').toString())) {
       throw new BridgeError('Укажите Authorization Key проекта GigaChat API.');
     }
     const credentials = { key, scope, revision: randomUUID() };
@@ -185,6 +194,11 @@ export class GigaChatClient implements CodexRunner {
 
   private async apiRequest(credentials: Credentials, route: string, signal: AbortSignal, operation: string,
     body?: string | Buffer, headers: Record<string, string> = {}) {
+    if (credentials.scope === 'CLOUD_RU') {
+      const response = await this.transport(cloudApi + route, { Accept: 'application/json', ...headers,
+        Authorization: 'Bearer ' + credentials.key }, signal, body);
+      return requireSuccess(response, 'Cloud.ru · ' + operation);
+    }
     const send = (token: string) => this.transport(api + route, {
       Accept: 'application/json', ...headers, Authorization: 'Bearer ' + token,
     }, signal, body);
@@ -202,7 +216,7 @@ export class GigaChatClient implements CodexRunner {
     if (this.catalog?.revision === credentials.revision && this.catalog.expires > Date.now()) return this.catalog.value;
     const response = await this.apiRequest(credentials, '/models', signal, 'список моделей');
     const { data } = await readJson<{ data?: { id?: unknown }[] }>(response);
-    const value = modelCatalog(Array.isArray(data) ? data.map(entry => entry?.id) : []);
+    const value = modelCatalog(Array.isArray(data) ? data.map(entry => entry?.id) : [], credentials.scope === 'CLOUD_RU');
     this.catalog = { revision: credentials.revision, value, expires: Date.now() + 60_000 };
     return value;
   }
@@ -212,7 +226,8 @@ export class GigaChatClient implements CodexRunner {
   }
 
   async readLimits(): Promise<CodexLimits> {
-    return { provider: 'gigachat', buckets: [], resetsAvailable: null, unavailableReason: 'Остаток квоты смотрите в кабинете GigaChat API.' };
+    return { provider: 'gigachat', buckets: [], resetsAvailable: null, unavailableReason: (await readGigaChatCredentials(this.home))?.scope === 'CLOUD_RU'
+      ? 'Остаток квоты смотрите в кабинете Cloud.ru.' : 'Остаток квоты смотрите в кабинете GigaChat API.' };
   }
 
   private async uploadImage(credentials: Credentials, url: string, signal: AbortSignal) {
@@ -268,10 +283,78 @@ export class GigaChatClient implements CodexRunner {
     throw unavailable('поток прервался до завершения ответа.');
   }
 
+  private async callTool(request: CodexRequest, onEvent: (event: CodexEvent) => Promise<void>, name: string,
+    args: Record<string, unknown>, toolCallId: string, signal: AbortSignal) {
+    let result: CodexToolResult = { success: false, text: 'Инструмент не разрешён для этого запроса.' };
+    if (request.tools?.definitions.some(definition => definition.name === name)) {
+      await onEvent({ kind: 'tool', text: name, toolCallId, toolContext: describeToolContext(name, args) });
+      try { result = await request.tools!.call(name, args, signal); }
+      catch { result = { success: false, text: 'Вызов инструмента не выполнен.' }; }
+      finally { await onEvent({ kind: 'tool-end', toolCallId, codeActivity:toolActivity(name,args,result.success,request.allowCodeExecution) }); }
+    }
+    return result;
+  }
+
+  private async runCloud(credentials: Credentials, request: CodexRequest, onEvent: (event: CodexEvent) => Promise<void>, signal: AbortSignal) {
+    const messages: Record<string, unknown>[] = [];
+    if (request.developerInstructions) messages.push({ role: 'system', content: request.developerInstructions });
+    const imageParts = (request.imageUrls ?? []).map(url => ({ type: 'image_url', image_url: { url } }));
+    messages.push({ role: 'user', content: imageParts.length ? [{ type: 'text', text: request.prompt }, ...imageParts] : request.prompt });
+    const tools = request.tools?.definitions.map(({ name, description, inputSchema }) => ({
+      type: 'function', function: { name, description, parameters: inputSchema },
+    }));
+    let used: Usage | undefined;
+    for (let step = 0; step <= 64; step++) {
+      const body = JSON.stringify({ model: cloudGigaChatModel, messages, ...(tools?.length ? { tools } : {}) });
+      if (Buffer.byteLength(body) > 32_000_000) throw unavailable('контекст превышает лимит задания.');
+      const response = await this.apiRequest(credentials, '/chat/completions', AbortSignal.any([signal, AbortSignal.timeout(150_000)]),
+        'генерация', body, { 'content-type': 'application/json' });
+      type ToolCall = { id: string; type: string; function: { name: string; arguments: string } };
+      const data = await readJson<{ choices?: { finish_reason?: string; message?: { content?: string | null; tool_calls?: ToolCall[] } }[];
+        usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } }>(response);
+      const choice = data.choices?.[0], message = choice?.message;
+      if (data.usage) {
+        used = { inputTokens: (used?.inputTokens ?? 0) + (data.usage.prompt_tokens ?? 0),
+          outputTokens: (used?.outputTokens ?? 0) + (data.usage.completion_tokens ?? 0),
+          cachedInputTokens: (used?.cachedInputTokens ?? 0) + (data.usage.prompt_tokens_details?.cached_tokens ?? 0) };
+        await onEvent({ kind: 'usage', usage: used });
+      }
+      if (choice?.finish_reason === 'stop' && typeof message?.content === 'string' && message.content.trim()) {
+        await onEvent({ kind: 'message-delta', text: message.content });
+        return { response: message.content, usage: used };
+      }
+      if (choice?.finish_reason !== 'tool_calls' || !Array.isArray(message?.tool_calls) || !message.tool_calls.length)
+        throw unavailable('Cloud.ru завершил запрос без полного ответа или вызова инструмента.');
+      if (step === 64) break;
+      const calls = message.tool_calls.map(call => {
+        let args: unknown;
+        try { args = JSON.parse(call.function.arguments); } catch { throw unavailable('некорректные аргументы инструмента Cloud.ru.'); }
+        if (!call.id || call.type !== 'function' || !call.function.name || !args || typeof args !== 'object' || Array.isArray(args))
+          throw unavailable('некорректный вызов инструмента Cloud.ru.');
+        return { call, args: args as Record<string, unknown> };
+      });
+      if (new Set(calls.map(({ call }) => call.id)).size !== calls.length) throw unavailable('повтор идентификатора вызова инструмента.');
+      messages.push({ role: 'assistant', content: message.content ?? null, tool_calls: message.tool_calls });
+      const images: typeof imageParts = [];
+      for (const { call, args } of calls) {
+        signal.throwIfAborted();
+        const { imageUrl, ...result } = await this.callTool(request, onEvent, call.function.name, args, call.id, signal);
+        messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+        if (imageUrl) images.push({ type: 'image_url', image_url: { url: imageUrl } });
+      }
+      if (images.length) messages.push({ role: 'user', content: images });
+    }
+    throw unavailable('превышен лимит последовательных вызовов инструментов.');
+  }
+
   async run(request: CodexRequest, onEvent: (event: CodexEvent) => Promise<void>, signal: AbortSignal) {
     signal.throwIfAborted();
     const credentials = await this.credentials();
     const model = request.model ?? (await this.loadModels(credentials, signal)).models.find(entry => entry.isDefault)!.id;
+    if (credentials.scope === 'CLOUD_RU') {
+      if (model !== cloudGigaChatModel) throw unavailable('выберите GigaChat 4 708B для подключения Cloud.ru.');
+      return this.runCloud(credentials, request, onEvent, signal);
+    }
     if (!modelId.test(model)) throw unavailable('выберите модель GigaChat из списка исполнителя.');
     const definitions = request.tools?.definitions ?? [];
     const tools = definitions.map(({ name, description, inputSchema }) => ({ name, description, parameters: functionSchema({
@@ -316,13 +399,7 @@ export class GigaChatClient implements CodexRunner {
         }
         if (step === 64) break;
         const name = call.name, args = call.arguments, toolCallId = randomUUID();
-        let result: CodexToolResult = { success: false, text: 'Инструмент не разрешён для этого запроса.' };
-        if (definitions.some(definition => definition.name === name)) {
-          await onEvent({ kind: 'tool', text: name, toolCallId, toolContext: describeToolContext(name, args) });
-          try { result = await request.tools!.call(name, args, signal); }
-          catch { result = { success: false, text: 'Вызов инструмента не выполнен.' }; }
-          finally { await onEvent({ kind: 'tool-end', toolCallId, codeActivity:toolActivity(name,args,result.success,request.allowCodeExecution) }); }
-        }
+        const result = await this.callTool(request, onEvent, name, args, toolCallId, signal);
         signal.throwIfAborted();
         const { imageUrl, ...toolResult } = result;
         let imageId: string | undefined;

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { providerForModel, type ExecutionAccount, type ExecutionAccounts, type ExecutionProvider, type GigaChatScope } from '../shared/execution-accounts.js';
+import { cloudGigaChatModel, providerForModel, type ExecutionAccount, type ExecutionAccounts, type ExecutionProvider, type GigaChatScope } from '../shared/execution-accounts.js';
 import { CodexClient, type CodexRunner } from './codex.js';
 import { BridgeError } from './store.js';
 import { GeminiClient, AntigravityClient } from './gemini.js';
@@ -106,9 +106,11 @@ export class ExecutionAccountStore {
     // Active accounts serve users; connected-but-inactive accounts stay hidden.
     const active = await this.activeAccounts();
     if (!active.length) throw new BridgeError('Включите хотя бы один активный аккаунт исполнителя в настройках сервера.', 503);
-    const account = provider ? active.find(item => item.provider === provider) : active[0];
+    const requestedModel = model?.replace(/^(codex|gemini|antigravity|glm|gigachat)\//, '');
+    const account = provider ? active.find(item => item.provider === provider &&
+      (provider !== 'gigachat' || (item.scope === 'CLOUD_RU') === (requestedModel === cloudGigaChatModel))) : active[0];
     if (!account) throw new BridgeError('Этот исполнитель не активен. Включите его аккаунт в настройках сервера.', 503);
-    return { account, model: model?.replace(/^(codex|gemini|antigravity|glm|gigachat)\//, '') };
+    return { account, model: requestedModel };
   }
   async models(cli: string): Promise<ModelCatalog> {
     const active = await this.activeAccounts();

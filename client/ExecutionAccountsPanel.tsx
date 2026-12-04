@@ -13,6 +13,7 @@ const accountName = (account: ExecutionAccount) => account.provider === 'codex' 
 // The Gemini CLI type is omitted on purpose: Google has retired it and new logins cannot work.
 const createOptions = [{ value: 'codex', label: 'ChatGPT' }, { value: 'antigravity', label: 'Antigravity CLI · Google' }, { value: 'glm', label: 'GLM · Z.ai (ключ)' }, { value: 'gigachat', label: 'GigaChat · Сбер (ключ)' }];
 const gigaChatScopeOptions = [
+  { value: 'CLOUD_RU', label: 'Cloud.ru · Foundation Models' },
   { value: 'GIGACHAT_API_PERS', label: 'Физлицо · PERS' },
   { value: 'GIGACHAT_API_B2B', label: 'Предоплата · B2B' },
   { value: 'GIGACHAT_API_CORP', label: 'Постоплата · CORP' },
@@ -90,7 +91,7 @@ export function ExecutionAccountsPanel({ request, busy, changed }: { request: Re
         })}><Save size={15} aria-hidden="true" />Сохранить прокси</button></div>
     </div>}
     <ul className="settings-records">{data?.accounts.map(account => <li key={account.id}>
-      <div><strong>{accountName(account)}</strong><small>{providerLabel(account.provider)} · {account.email ?? (account.signedIn ? 'Вход выполнен' : 'Требуется вход')}</small>
+      <div><strong>{accountName(account)}</strong><small>{account.scope === 'CLOUD_RU' ? 'GigaChat · Cloud.ru' : providerLabel(account.provider)} · {account.email ?? (account.signedIn ? 'Вход выполнен' : 'Требуется вход')}</small>
         {account.login?.state === 'error' && <small role="alert">{account.login.error}</small>}
       </div>
       <div className="settings-actions">
@@ -140,13 +141,13 @@ export function ExecutionAccountsPanel({ request, busy, changed }: { request: Re
         {wizardAccount.login?.state === 'error' && <p className="inline-error" role="alert">{wizardAccount.login.error}</p>}
         {usesKey(wizardAccount.provider)
           ? <div className="execution-device-code">
-              <label htmlFor={'account-key-' + wizardAccount.id}>{wizardAccount.provider === 'gigachat' ? 'Authorization Key проекта GigaChat API' : 'API-ключ GLM Coding Plan'}{wizardAccount.signedIn ? ' · замените сохранённый ключ' : ''}</label>
+              {wizardAccount.provider === 'gigachat' && <>
+                <label htmlFor="gigachat-scope">Способ подключения</label>
+                <Select id="gigachat-scope" className="settings-select" disabled={working} value={scope} options={gigaChatScopeOptions} onChange={value => { setAccountKey(''); setError(''); setWizard({ ...wizard, scope: value as GigaChatScope }); }} />
+              </>}
+              <label htmlFor={'account-key-' + wizardAccount.id}>{wizardAccount.provider === 'gigachat' ? (scope === 'CLOUD_RU' ? 'API-ключ Cloud.ru Foundation Models' : 'Authorization Key проекта GigaChat API') : 'API-ключ GLM Coding Plan'}{wizardAccount.signedIn ? ' · замените сохранённый ключ' : ''}</label>
               <input type="password" autoComplete="off" id={'account-key-' + wizardAccount.id} value={accountKey}
                 onChange={e => setAccountKey(e.target.value)} />
-              {wizardAccount.provider === 'gigachat' && <>
-                <label htmlFor="gigachat-scope">Тип доступа (Scope)</label>
-                <Select id="gigachat-scope" value={scope} options={gigaChatScopeOptions} onChange={value => setWizard({ ...wizard, scope: value as GigaChatScope })} />
-              </>}
               <div className="settings-actions">
                 <button type="button" className="primary" disabled={working || !accountKey.trim()} onClick={() => void action(async () => {
                   await request(endpoint + '/' + wizardAccount.id + '/key', { method: 'POST', body: JSON.stringify({ key: accountKey.trim(),

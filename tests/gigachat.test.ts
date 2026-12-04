@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { functionSchema, GigaChatClient } from '../server/gigachat.js';
+import { cloudGigaChatModel } from '../shared/execution-accounts.js';
 
 function response(statusCode: number, body: string, contentType = 'application/json') {
   return Object.assign(Readable.from([Buffer.from(body)]), { statusCode, headers: { 'content-type': contentType } }) as IncomingMessage;
@@ -14,6 +15,43 @@ function response(statusCode: number, body: string, contentType = 'application/j
 function stream(delta: object, finish_reason: string) {
   return response(200, 'data: ' + JSON.stringify({ choices: [{ delta, finish_reason }] }) + '\n\ndata: [DONE]\n\n', 'text/event-stream');
 }
+
+test('Cloud.ru uses its bearer key and preserves tool IDs and GUIDs across completions', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'bridge-cloudru-'));
+  const guid = '6684f04e-736f-4ee6-b0fb-22b879971629';
+  const endpoint = 'https://foundation-models.api.cloud.ru/v1';
+  let completions = 0, reads = 0;
+  const client = new GigaChatClient(home, async (url, headers, _signal, body) => {
+    assert.equal(headers.Authorization, 'Bearer fixture.cloud-key');
+    if (url === endpoint + '/models') return response(200, JSON.stringify({ data: [{ id: cloudGigaChatModel }] }));
+    assert.equal(url, endpoint + '/chat/completions');
+    const payload = JSON.parse(String(body));
+    assert.equal(payload.model, cloudGigaChatModel);
+    assert.equal(payload.tools[0].function.name, 'fastkore_read');
+    if (++completions === 1) return response(200, JSON.stringify({ choices: [{ finish_reason: 'tool_calls', message: {
+      content: null, tool_calls: [{ id: 'call_01', type: 'function', function: { name: 'fastkore_read', arguments: JSON.stringify({ id: guid }) } }],
+    } }] }));
+    assert.equal(payload.messages.at(-2).tool_calls[0].id, 'call_01');
+    assert.equal(payload.messages.at(-1).tool_call_id, 'call_01');
+    assert.equal(JSON.parse(payload.messages.at(-1).content).text, guid);
+    return response(200, JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: guid } }] }));
+  });
+  try {
+    await client.setKey('fixture.cloud-key', 'CLOUD_RU');
+    const result = await client.run({ cliPath: '', workspace: home, prompt: 'Read', allowWrite: false, tools: {
+      definitions: [{ type: 'function', name: 'fastkore_read', description: 'Read', inputSchema: { type: 'object' } }],
+      async call(name, args) {
+        assert.equal(name, 'fastkore_read');
+        assert.equal(args.id, guid);
+        reads++;
+        return { success: true, text: guid };
+      },
+    } }, async () => {}, AbortSignal.timeout(5000));
+    assert.equal(result.response, guid);
+    assert.equal(reads, 1);
+    assert.equal(completions, 2);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
 
 test('GigaChat streams a tool chain and refreshes HTTP 401 without executing a finished action again', async () => {
   const home = await mkdtemp(path.join(tmpdir(), 'bridge-gigachat-'));

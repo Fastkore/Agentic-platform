@@ -1,6 +1,7 @@
 export const executionProviders = ['codex', 'gemini', 'antigravity', 'glm', 'gigachat'] as const;
 export type ExecutionProvider = typeof executionProviders[number];
-export const gigaChatScopes = ['GIGACHAT_API_PERS', 'GIGACHAT_API_B2B', 'GIGACHAT_API_CORP'] as const;
+export const gigaChatScopes = ['GIGACHAT_API_PERS', 'GIGACHAT_API_B2B', 'GIGACHAT_API_CORP', 'CLOUD_RU'] as const;
+export const cloudGigaChatModel = 'GigaChat/GigaChat-4-708B-A41';
 export type GigaChatScope = typeof gigaChatScopes[number];
 export interface ExecutionAccount {
   id: string;
@@ -21,7 +22,7 @@ export const providerForModel = (model?: string): ExecutionProvider | undefined 
     : model.startsWith('antigravity/') || model === 'antigravity-auto' ? 'antigravity'
     : model.startsWith('gemini/') || model.startsWith('gemini-') ? 'gemini'
     : model.startsWith('glm/') || model.startsWith('glm-') ? 'glm'
-    : model.startsWith('gigachat/') || /^gigachat(?:$|[-:])/i.test(model) ? 'gigachat'
+    : model === cloudGigaChatModel || model.startsWith('gigachat/') || /^gigachat(?:$|[-:])/i.test(model) ? 'gigachat'
     : 'codex';
 
 export function hasAdjustableEffort(model?: string) {
