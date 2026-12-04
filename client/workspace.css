@@ -90,6 +90,17 @@
   zoom: var(--interface-scale, 1); height: var(--workspace-viewport-height);
   display: flex; overflow: hidden; background: var(--nav);
 }
+.workspace-shell:not([data-fastkore]) {
+  --chat-font-size: 16px;
+  --chat-control-font-size: 14px;
+  --chat-caption-font-size: 12px;
+  font-size: 15px;
+}
+.workspace-shell:not([data-fastkore]) .workspace-top h1 { font-size: 16px; }
+.workspace-shell:not([data-fastkore]) .message-actions { font-size: var(--chat-caption-font-size); }
+.workspace-shell:not([data-fastkore]) .conversation-message .markdown h1 { font-size: 1.5em; }
+.workspace-shell:not([data-fastkore]) .conversation-message .markdown h2 { font-size: 1.25em; }
+.workspace-shell:not([data-fastkore]) .conversation-message .markdown :is(h3,h4,h5,h6) { font-size: 1.05em; }
 .workspace-shell button { cursor: pointer; }
 .workspace-shell button:disabled { cursor: default; }
 .workspace-shell :focus-visible, .bridge-signin :focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
@@ -1391,13 +1402,11 @@ label.active-status-chip {
 }
 
 @media (721px <= width <= 1440px), (width > 720px) and (height <= 820px) {
-  .workspace-shell:not([data-fastkore]) { --chat-font-size: 11.88px; font-size: var(--chat-control-font-size); }
   .workspace-brand { height: 58px; padding-inline: 18px; }
   .workspace-start { padding-bottom: 14px; }
   .new-conversation { min-height: 39px; }
   :is(.project-tree, .fastis-nav) :is(.project-row, .chat-row, .show-chats) { min-height: 27px; }
   .workspace-top { flex-basis: 52px; gap: 12px; padding-inline: 15px; }
-  :where(.workspace-shell:not([data-fastkore])) .workspace-top h1 { font-size: 13.5px; }
   :where(.workspace-shell:not([data-fastkore])) .workspace-welcome h2 { font-size: clamp(21.6px, 1.62vw, 28.8px); }
   .conversation-message { margin-bottom: 26px; }
   .conversation-message.is-user { margin-bottom: 28px; }
