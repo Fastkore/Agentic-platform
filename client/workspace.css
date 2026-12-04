@@ -91,12 +91,12 @@
   display: flex; overflow: hidden; background: var(--nav);
 }
 .workspace-shell:not([data-fastkore]) {
-  --chat-font-size: 16px;
-  --chat-control-font-size: 14px;
-  --chat-caption-font-size: 12px;
-  font-size: 15px;
+  --chat-font-size: 14px;
+  --chat-control-font-size: 12.85px;
+  --chat-caption-font-size: 11.4px;
+  font-size: 13.8px;
 }
-.workspace-shell:not([data-fastkore]) .workspace-top h1 { font-size: 16px; }
+.workspace-shell:not([data-fastkore]) .workspace-top h1 { font-size: 15.2px; }
 .workspace-shell:not([data-fastkore]) .message-actions { font-size: var(--chat-caption-font-size); }
 .workspace-shell:not([data-fastkore]) .conversation-message .markdown h1 { font-size: 1.5em; }
 .workspace-shell:not([data-fastkore]) .conversation-message .markdown h2 { font-size: 1.25em; }
@@ -1402,6 +1402,8 @@ label.active-status-chip {
 }
 
 @media (721px <= width <= 1440px), (width > 720px) and (height <= 820px) {
+  .workspace-shell:not([data-fastkore]) { --chat-font-size: 13px; font-size: 13.35px; }
+  .workspace-shell:not([data-fastkore]) .workspace-top h1 { font-size: 14.75px; }
   .workspace-brand { height: 58px; padding-inline: 18px; }
   .workspace-start { padding-bottom: 14px; }
   .new-conversation { min-height: 39px; }
