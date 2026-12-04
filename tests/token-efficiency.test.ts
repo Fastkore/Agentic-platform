@@ -48,6 +48,21 @@ test('new thread counts cumulative first event, last-only identical steps both c
   assert.deepEqual(tally.update({ last: usage(1) }), usage(2));
 });
 
+test('code-disabled OpenAI sessions expose platform tools directly with the code host off', async () => {
+  const client = new CodexClient([fileURLToPath(new URL('./fake-cli.mjs', import.meta.url))], 'worker');
+  const definitions = [{ type: 'function' as const, name: 'fastkore_cli_html_show', description: 'HTML', inputSchema: {} }];
+  const result = await client.run({
+    cliPath: process.execPath, workspace: process.cwd(), prompt: 'VERIFY_TURN_USAGE',
+    allowWrite: false, allowCodeExecution: false, model: 'gpt-6.2-astra',
+    tools: { definitions, async call() { throw new Error('Unexpected call'); } },
+  }, async () => {}, AbortSignal.timeout(10_000));
+  const { args, dynamicTools } = JSON.parse(result.response);
+  assert.ok(args.includes('features.code_mode_host=false'));
+  assert.ok(args.includes('features.code_mode.direct_only_tool_namespaces=["platform"]'));
+  assert.deepEqual(dynamicTools.map(({ type, name, tools }: any) => ({ type, name, tools })),
+    [{ type: 'namespace', name: 'platform', tools: definitions }]);
+});
+
 const command = { command: 'data query', args: [] };
 const items = Array.from({length: 25}, (_, i) => ({
   entitySetGuid: 'same-component', guid: String(i), name: 'Заказ ' + i,

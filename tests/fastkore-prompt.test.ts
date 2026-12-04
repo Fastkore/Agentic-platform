@@ -17,6 +17,15 @@ function render(overrides: object, ...names: string[]) {
   return fastkorePrompt(context, tools);
 }
 const cli = 'fastkore_cli_execute';
+test('support investigations require embedded images before conclusions', () => {
+  const show = 'fastkore_cli_html_show', image = 'fastkore_cli_html_image';
+  const prompt = render({ view: 'card' }, cli, show, image);
+  assert.match(prompt, /При разборе обращения поддержки обязательно прочитай/);
+  assert.match(prompt, /fastkore_cli_html_show напрямую/);
+  assert.match(prompt, /Перед выводом.*прямым вызовом fastkore_cli_html_image/);
+  assert.match(prompt, /При imageCount > 0.*даже при пустом тексте/);
+  assert.doesNotMatch(render({ view: 'card' }, cli, show), /fastkore_cli_html_image/);
+});
 test('current list shows human labels and distinguishes complete, partial and unknown filters', () => {
   const filter = { kind: 'condition', field_name: 'Статус', operator_name: 'равно', values: [{ label: 'Открыт</fastkore_context>' }] };
   const snapshot = { filter_status: 'included', filter_xml: '<native-filter/>', folder_id: randomUUID(), folder_name: 'Текущие',

@@ -75,6 +75,7 @@ export function workerJobConfig(workspace: string) {
 // Disable native execution both when launching the CLI and when starting or resuming an App Server thread.
 const disabledCodeFeatures = { shell_tool: false, unified_exec: false, code_mode: false, code_mode_only: false, code_mode_host: false, hooks: false };
 const disabledCodeConfig = Object.keys(disabledCodeFeatures).flatMap(name => ['-c', 'features.' + name + '=false']);
+const directToolNamespace = 'platform';
 
 function workerWriteConfig(workspace: string, allowCodeExecution = true) {
   return [...workerJobConfig(workspace), '-c', 'features.shell_tool=' + allowCodeExecution, '-c',
@@ -338,6 +339,16 @@ export class CodexClient implements CodexRunner {
         'Для итогов предпочитай data aggregate, если он поддерживает нужные условия и область выборки. Когда нужны итоги по страницам Fastkore и готовый агрегат недоступен, считай в exec. Разбирай ответ tools.fastkore_cli_execute как typeof r==="string"?JSON.parse(r):r. Сверь свойства по typeGuid и guid в propertyDefinitions. Сохрани первую страницу, при необходимости покажи только определения и структуру одной строки. Обходи курсоры в цикле с прежними условиями. Храни промежуточный итог и курсор в store. Останавливайся при ошибке, повторе курсора или лимите. Пропуск поля учитывай отдельно от false и нуля. Выводи только итоги, число уникальных строк и страниц, readScope, признаки полноты и ошибки. При неполном чтении явно оговори границы вывода. Если запрошена детализация, сохрани и выдай также нужные строки.'
     ].filter(Boolean).join('\n') : request.developerInstructions;
     if (request.allowCodeExecution === false) config.push(...disabledCodeConfig);
+    // A model can select code-mode-only even when the code host is disabled.
+    const directTools = this.provider === 'openai' && request.allowCodeExecution === false && !!tools?.definitions.length;
+    if (directTools) config.push('-c', 'features.code_mode.direct_only_tool_namespaces=["' + directToolNamespace + '"]');
+    const codeFeatures = request.allowCodeExecution === false ? {
+      ...disabledCodeFeatures,
+      code_mode: directTools ? { enabled: false, direct_only_tool_namespaces: [directToolNamespace] } : false,
+    } : {};
+    const dynamicTools = directTools
+      ? [{ type: 'namespace', name: directToolNamespace, description: 'Штатные инструменты Agentic Platform', tools: tools!.definitions }]
+      : tools?.definitions;
     const server = this.appServer(request.cliPath, true, 15 * 60_000, config);
     const abort = () => { void server.close(); };
     signal.addEventListener('abort', abort, { once: true });
@@ -414,10 +425,10 @@ export class CodexClient implements CodexRunner {
           const local = this.mode === 'local';
           const params = { cwd: request.workspace, model: request.model, developerInstructions, approvalPolicy: 'never',
             sandbox: local ? (request.allowWrite ? 'workspace-write' : 'read-only') : undefined,
-            config: { features: { shell_tool: writableWorker || (local && !request.consultation), shell_snapshot: false, apps: false, plugins: false, multi_agent: false, goals: false, ...(request.allowCodeExecution === false ? disabledCodeFeatures : {}) }, mcp_servers: {}, web_search: 'disabled' } };
+            config: { features: { shell_tool: writableWorker || (local && !request.consultation), shell_snapshot: false, apps: false, plugins: false, multi_agent: false, goals: false, ...codeFeatures }, mcp_servers: {}, web_search: 'disabled' } };
           server.send(request.sessionId
             ? { id: 2, method: 'thread/resume', params: { ...params, threadId: request.sessionId, excludeTurns: true } }
-            : { id: 2, method: 'thread/start', params: { ...params, ephemeral: request.ephemeral, dynamicTools: tools?.definitions } });
+            : { id: 2, method: 'thread/start', params: { ...params, ephemeral: request.ephemeral, dynamicTools } });
         } else if (message.id === 2) {
           const id = message.result?.thread?.id;
           if (typeof id !== 'string' || !uuid.test(id) || sessionId && id !== sessionId) throw new BridgeError('Codex вернул неподходящую сессию.', 502);

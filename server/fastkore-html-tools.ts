@@ -22,12 +22,12 @@ export function withFastkoreHtml(tools: CodexTools, execute: (operation: Fastkor
   return {
     definitions: [...tools.definitions, {
       type: 'function', name: readTool,
-      description: 'Читает HtmlTextFormat напрямую. Возвращает видимый текст и метаданные встроенных изображений. Пустой текст возможен при imageCount > 0. Для следующей страницы передайте nextOffset как offset или nextIndex как index.',
+      description: 'Штатное чтение HtmlTextFormat. Для описаний и комментариев поддержки вызывайте напрямую с entitySet, entity и property. Возвращает текст и метаданные встроенных изображений. Пустой текст возможен при imageCount > 0. Для следующей страницы передайте nextOffset как offset или nextIndex как index.',
       inputSchema: { type: 'object', additionalProperties: false, required,
         properties: { ...fields, offset: { type: 'integer', minimum: 0, maximum: 2147483647 }, index } },
     }, {
       type: 'function', name: imageTool,
-      description: 'Передаёт модели встроенное изображение из HTML-поля. Возьмите index, mimeType и sha256 изображения со статусом available из fastkore_cli_html_show. При конфликте перечитайте поле. Внешние ссылки и недоступные изображения сообщите по статусу.',
+      description: 'Прямой вызов передаёт модели встроенное изображение из HTML-поля. Возьмите index, mimeType и sha256 изображения со статусом available из fastkore_cli_html_show. При конфликте перечитайте поле. Внешние ссылки и недоступные изображения сообщите по статусу.',
       inputSchema: { type: 'object', additionalProperties: false, required: [...required, 'index', 'mimeType', 'sha256'],
         properties: { ...fields, index, mimeType: { type: 'string', enum: mimeTypes }, sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' } } },
     }],
@@ -38,7 +38,8 @@ export function withFastkoreHtml(tools: CodexTools, execute: (operation: Fastkor
       const integer = (value: unknown, min: number): value is number => typeof value === 'number' && Number.isInteger(value) && value >= min && value <= 2147483647;
       if (typeof entitySet !== 'string' || !fieldPattern.test(entitySet) || typeof entity !== 'string' || !guid.test(entity) ||
         typeof property !== 'string' || !fieldPattern.test(property) || offset !== undefined && !integer(offset, 0) ||
-        imageIndex !== undefined && !integer(imageIndex, 1)) return { success: false, text: 'Проверьте идентификаторы HTML-поля и номера страниц.' };
+        imageIndex !== undefined && !integer(imageIndex, 1)) return { success: false,
+        text: 'Передайте entitySet (GUID или системное имя компонента), entity (GUID записи), property (системное имя HTML-поля). Если нужны offset или index, укажите целые числа, offset от 0, index от 1.' };
       const field = { entitySet, entity, property };
       try {
         if (name === readTool) return formatFastkoreCliResult(await execute({ ...field, operation: 'html-show',

@@ -6,7 +6,7 @@ const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('codex mock 1.0'); process.exit(0); }
 if (args[0] === 'login') { console.error('Logged in using ChatGPT'); process.exit(0); }
 if (args.includes('app-server')) {
-  let steeringThread, htmlImageThread, localChat, instructions;
+  let steeringThread, htmlImageThread, localChat, instructions, dynamicTools;
   for await (const line of createInterface({ input: process.stdin })) {
     const request = JSON.parse(line);
     if (request.method === 'initialize') console.log(JSON.stringify({ id: request.id, result: { userAgent: 'fake' } }));
@@ -21,6 +21,7 @@ if (args.includes('app-server')) {
     } }));
     if (request.method === 'thread/start' || request.method === 'thread/resume') {
       instructions = request.params.developerInstructions;
+      dynamicTools = request.params.dynamicTools;
       localChat = request.params.sandbox && request.params.developerInstructions?.includes('my_instructions');
       console.log(JSON.stringify({ id: request.id, result: { thread: { id: request.params.threadId ?? '87db344a-98f3-42c8-bba8-c7d9f3dcff11' } } }));
     }
@@ -33,7 +34,7 @@ if (args.includes('app-server')) {
         for (const [turnId, n] of [['old', 6], ['turn-1', 7], ['turn-1', 7], ['turn-1', 8]]) {
           emit('thread/tokenUsage/updated', {turnId, tokenUsage: {total: count(n), last: count(1)}});
         }
-        emit('item/completed', {item: {type: 'agentMessage', id: 'answer', text: JSON.stringify({args,instructions})}});
+        emit('item/completed', {item: {type: 'agentMessage', id: 'answer', text: JSON.stringify({args,instructions,dynamicTools})}});
         emit('turn/completed', {turn: {id: 'turn-1', status: 'completed'}});
         continue;
       }

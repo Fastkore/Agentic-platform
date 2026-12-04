@@ -1892,7 +1892,7 @@ export class Workspace {
     // A resumed Codex thread keeps its original tool catalog. Upgrade writable
     // threads once and keep their previously published files in the same scope.
     const oldScope = fileScope + (workerWrites ? ':office-v1' : '') + (cad ? ':cad-' + FreecadJob.catalogRevision : '');
-    const scope = oldScope + ':history-v4' + (allowCodeExecution ? '' : ':no-code');
+    const scope = oldScope + ':history-v4' + (allowCodeExecution ? '' : provider === 'codex' ? ':no-code-v2' : ':no-code');
     const legacyScope = allowCodeExecution && (chat.sessionScope === oldScope || chat.sessionScope === oldScope + ':history-v2');
     const historyAuthorId = job.authorId ?? chat.ownerId;
     // Rebuild existing threads that could have dropped an interrupted request; keep other native sessions.
@@ -1903,7 +1903,7 @@ export class Workspace {
       !!recentUnfinishedRequests(chat, chat.messages.length, historyAuthorId, requestScope, historyCharLimit));
     const contextScope = chatScope + toolScope;
     // The account key can contain a colon. It ends at the tools suffix or at the end of the scope.
-    const sameSessionContext = chat.sessionScope?.replace(/:no-code$/, '').replace(/:history-v[234]$/, '').replace(/:office-v1(?::cad-(?:v[12]|[a-f0-9]{12}))?$/, '').replace(/:account:.*?(?=:tools:|$)/, '') === contextScope;
+    const sameSessionContext = chat.sessionScope?.replace(/:no-code(?:-v2)?$/, '').replace(/:history-v[234]$/, '').replace(/:office-v1(?::cad-(?:v[12]|[a-f0-9]{12}))?$/, '').replace(/:account:.*?(?=:tools:|$)/, '') === contextScope;
     const historyLibrary = directSpecialist && actor
       ? this.library.policy.runScope(actor.id, project.id, chatProfile.id, job.credentialId) : sourceRun?.scope;
     const chatLibraryHash = historyLibrary?.entries.length ? ':library:' + historyLibrary.hash : '';
@@ -1939,7 +1939,7 @@ export class Workspace {
       roleInstructions,
       chatVisualInstructions,
       jsonReplyInstructions,
-      !allowCodeExecution && 'Исполнение произвольного кода выключено. Для задачи используй штатные операции с параметрами. Если без собственного скрипта задачу не выполнить, объясни ограничение и остановись. Не передавай скрипт другому агенту или сервису для исполнения.',
+      !allowCodeExecution && 'Исполнение произвольного кода выключено. Вызывай штатные инструменты напрямую по имени и схеме параметров. Не оборачивай вызовы в exec, скрипт или оболочку. Если exec вернул code-mode host is disabled, повтори нужный вызов напрямую. Если прямой вызов недоступен или задача требует произвольного кода, объясни, на каком шаге возникло ограничение. Не передавай скрипт другому агенту или сервису для исполнения.',
       !allowCodeExecution && workerWrites && 'Для текстовых файлов используй workspace_files, для штатной конвертации документов — workspace_office с program=fk-office.',
       cad && allowCodeExecution && 'Для конструирования по описанию, чертежу или скану используй freecad_design. Для доработки вызови inspect, затем edit в том же документе. Простая исходная тяга доступна через freecad_linkage; любые новые узлы, другие детали и изменения делай через freecad_design. Изучи приложенные изображения, размеры, единицы и виды. Не выдавай непрочитанные размеры за факты. Для демонстрации обозначай допущения; для точного изделия уточняй критичные размеры. Для сборки по номенклатуре прочитай действительные карточки и структуру BOM через доступные инструменты Fastkore, сохрани ссылки через bind_item и укажи недостающие модели. Создание файла в чате и запись в ERP — две отдельные операции. При явном запросе записи найди в каталоге ERP реальную операцию и проверь результат в корне выбранной спецификации. Не сообщай о записи без подтверждения ERP.',
       shared && 'Это общий чат проекта. Поле author в истории указывает автора сообщения. Отвечай на вопрос текущего участника и выполняй только его явные запросы в пределах его текущих прав.',
