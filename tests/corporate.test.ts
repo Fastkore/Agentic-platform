@@ -958,7 +958,14 @@ test('chat route applies only the current project additions for executable ERP i
       await idle(f.workspace);
       assert.equal(f.workspace.getRun(run.json().id).status, 'complete');
       const call = f.calls.at(-1)!;
-      assert.ok(call.developerInstructions?.includes(PLATFORM_OPERATING_INSTRUCTIONS));
+      const rules = call.developerInstructions ?? '';
+      assert.ok(rules.includes(PLATFORM_OPERATING_INSTRUCTIONS));
+      // A modified-date search can return a namesake order for another recipient.
+      // The same rule must reach the executor regardless of the ERP interface.
+      assert.match(rules, /фильтр источника отбирает по другому признаку.*список кандидатов.*по данным самих объектов/);
+      assert.match(rules, /Для итога и действий используй только подтверждённые совпадения/);
+      assert.match(rules, /точный фильтр источника или уже прочитанные актуальные данные/);
+      assert.match(rules, /Перед записью сверь.*выбранному объекту.*получатель/);
       return call;
     };
     for (const mcp of [false, true]) for (const cli of [false, true]) {
