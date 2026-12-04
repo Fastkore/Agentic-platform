@@ -633,6 +633,18 @@ function App() {
             return;
           }
         }
+        const saved = event.data;
+        if (host.platform === 'android' && snapshot && !previous.snapshot && saved.android_resume_owner === sessionUserId &&
+            typeof saved.android_resume_project === 'string' && typeof saved.android_resume_chat === 'string' &&
+            /^[a-f0-9-]{36}$/.test(saved.android_resume_chat) &&
+            (saved.android_resume_project === assistantProjectId || /^[a-f0-9-]{36}$/.test(saved.android_resume_project))) {
+          currentErpContext.current = { snapshot, problem, key, active: false };
+          setErpChatKey(key);
+          setContextProblem(problem);
+          setContextVersion(++contextNavigation.current);
+          navigateWorkspace(saved.android_resume_project, saved.android_resume_chat);
+          return;
+        }
         const unbound = !key && (snapshot?.chat_key === null || snapshot?.view === 'card' || !snapshot);
         const changed = unbound || key !== previous.key || (!key && snapshot?.view !== previous.snapshot?.view);
         const autoReturnFromHome = !isHome && changed && selected.current.projectId === assistantProjectId && homeAutoOpenedAssistant.current;
@@ -700,6 +712,14 @@ function App() {
     });
     setReadySession(erpAuth);
   }, [inFastkore, erpAuth, loggedIn, user?.id, theme, readySession]);
+  useEffect(() => {
+    const host = inFastkore ? webViewHost() : undefined;
+    if (host?.platform === 'android' && erpAuth && readySession === erpAuth && user && chatId && chat?.id === chatId &&
+        currentErpContext.current.snapshot) {
+      host.postMessage({ type: 'fastkore.chat.selected', version: 1, installation_id: erpAuth.installationId,
+        fastkore_user_id: erpAuth.externalUserId, owner_id: user.id, project_id: projectId, chat_id: chatId });
+    }
+  }, [inFastkore, erpAuth, readySession, user?.id, projectId, chatId, chat?.id, contextVersion]);
   useEffect(() => {
     const host = inFastkore ? webViewHost() : undefined;
     if (host?.platform !== 'android' || !erpAuth || readySession !== erpAuth || erpAuth.browserSettings || !status) return;
