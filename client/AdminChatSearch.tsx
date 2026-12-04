@@ -29,7 +29,7 @@ function groupChats(hits: AdminQuote[]) {
   }
   return groups;
 }
-export default function AdminChatSearch({request,projects,models,defaultModel,erp}: {request:Request; projects:{id:string;name:string}[]; models:SelectOption[]; defaultModel:string; erp:boolean}) {
+export default function AdminChatSearch({request,projects,models,defaultModel}: {request:Request; projects:{id:string;name:string}[]; models:SelectOption[]; defaultModel:string}) {
   const [model,setModel] = useState('');
   const [filter,setFilter] = useState(empty);
   const [question,setQuestion] = useState('');
@@ -119,14 +119,18 @@ export default function AdminChatSearch({request,projects,models,defaultModel,er
     return {label,refs,count:groupChats(refs).size};
   }).sort((a,b)=>b.count-a.count);
   return <div className="admin-chat-search">
-    <p>{erp ? 'Поиск по чатам текущей установки Fastkore, включая архив.' : 'Поиск охватывает проектные и личные чаты, включая архив и переписку с личным ассистентом.'}</p>
-    <label htmlFor="chat-search-model">Модель для смыслового поиска и аналитики</label>
-    <Select id="chat-search-model" className="settings-select" label="Модель для смыслового поиска и аналитики"
-      disabled={busy} value={model} onChange={setModel}
-      options={[{value:'',label:'По умолчанию' + (defaultModel ? ' · ' + (models.find(m=>m.value===defaultModel)?.label ?? defaultModel) : '')},...models.filter(m=>m.value)]}/>
+    <div className="admin-chat-model">
+      <label htmlFor="chat-search-model">Модель</label>
+      <Select id="chat-search-model" className="settings-select" label="Модель"
+        disabled={busy} value={model} onChange={setModel}
+        options={[{value:'',label:'По умолчанию' + (defaultModel ? ' · ' + (models.find(m=>m.value===defaultModel)?.label ?? defaultModel) : '')},...models.filter(m=>m.value)]}/>
+    </div>
     <form onSubmit={e=>{e.preventDefault();void run(false);}}>
-      <label>Фраза, номер или описание ситуации<input value={filter.query} maxLength={400} disabled={busy}
-        placeholder="Например, «заказ 184»" onChange={e=>change('query',e.target.value)}/></label>
+      <div className="admin-chat-action-row">
+        <input aria-label="Фраза, номер или описание ситуации" value={filter.query} maxLength={400} disabled={busy}
+          placeholder="Фраза, номер или описание ситуации" onChange={e=>change('query',e.target.value)}/>
+        <button className="secondary" type="submit" disabled={busy}>Найти</button>
+      </div>
       <div className="admin-chat-filters">
         <Select className="settings-select" label="Режим поиска" disabled={busy} value={filter.mode} onChange={v=>change('mode',v as AdminChatFilter['mode'])}
           options={[{value:'text',label:'По тексту'},{value:'meaning',label:'По смыслу'}]}/>
@@ -134,14 +138,19 @@ export default function AdminChatSearch({request,projects,models,defaultModel,er
           options={[{value:'',label:'Все проекты'},{value:assistantProjectId,label:assistantName},...projects.map(p=>({value:p.id,label:p.name}))]}/>
         <Select className="settings-select" label="Автор реплики" disabled={busy} value={filter.role} onChange={v=>change('role',v as AdminChatFilter['role'])}
           options={[{value:'',label:'Все авторы'},{value:'user',label:'Сотрудники'},{value:'assistant',label:'Ассистенты'}]}/>
-        <label>С<input type="date" disabled={busy} value={filter.since} onChange={e=>change('since',e.target.value)}/></label>
-        <label>По<input type="date" disabled={busy} value={filter.until} onChange={e=>change('until',e.target.value)}/></label>
       </div>
-      <button disabled={busy}>Найти</button>
+      <div className="admin-chat-dates">
+        <label>С<input type="date" disabled={busy} value={filter.since} onChange={e=>change('since',e.target.value)}/></label>
+        <label>по<input type="date" disabled={busy} value={filter.until} onChange={e=>change('until',e.target.value)}/></label>
+      </div>
     </form>
     <form onSubmit={e=>{e.preventDefault();void run(true);}}>
-      <label>Вопрос по {status==='done' ? 'найденным чатам' : 'выборке'}<input disabled={busy} value={question} maxLength={1000} onChange={e=>setQuestion(e.target.value)} placeholder="Какие трудности возникали чаще всего?"/></label>
-      <button disabled={busy || !question.trim()}>Проанализировать</button>
+      <label htmlFor="admin-chat-question">Вопрос по {status==='done' ? 'найденным чатам' : 'выборке'}</label>
+      <div className="admin-chat-action-row">
+        <input id="admin-chat-question" disabled={busy} value={question} maxLength={1000} onChange={e=>setQuestion(e.target.value)}
+          placeholder="Какие трудности возникали чаще всего?"/>
+        <button className="primary" type="submit" disabled={busy || !question.trim()}>Проанализировать</button>
+      </div>
     </form>
     {busy && <button type="button" onClick={()=>current.current?.abort()}>Остановить</button>}
     {error && <p role="alert">{error}</p>}

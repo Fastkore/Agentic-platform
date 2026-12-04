@@ -2300,7 +2300,7 @@ function App() {
             onChanged={() => { void api<Status>('/api/status').then(setStatus).catch(() => {}); }} />}
           {settingsSection === 'library' && <LibraryPanel request={api} isAdmin={isAdmin} initialAccountsProvider={initialAccountsProvider} />}
           {settingsSection === 'profiles' && <SpecialistsPanel request={api} initialProfileId={initialSpecialistId} />}
-          {settingsSection === 'chatSearch' && <AdminChatSearch request={api} projects={projects} models={serverModels} defaultModel={serverModel} erp={authSource === 'fastkore'} />}
+          {settingsSection === 'chatSearch' && <AdminChatSearch request={api} projects={projects} models={serverModels} defaultModel={serverModel} />}
           {settingsSection === 'audit' && <AuditPanel request={api} renderHistory={renderHistory} />}
           {settingsSection === 'usage' && <UsagePanel request={api} />}
           {settingsSection === 'fastkore' && <FastkorePanel request={api} currentInstallationOnly={authSource === 'fastkore'} />}

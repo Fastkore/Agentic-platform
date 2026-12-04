@@ -1,9 +1,43 @@
-.admin-chat-search,.admin-chat-search form,.admin-chat-search label,.admin-chat-quote {display:grid;gap:.5rem}
-.admin-chat-search {gap:1rem;min-width:0}
-.admin-chat-search form>button,.admin-chat-search>button {justify-self:start}
-.admin-chat-filters {display:flex;flex-wrap:wrap;gap:.6rem;align-items:end}
-.admin-chat-filters>* {max-width:100%}
-.admin-chat-search input {min-width:0}
+.admin-chat-search {
+  container-type: inline-size;
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+}
+
+.admin-chat-search form,
+.admin-chat-model,
+.admin-chat-action-row,
+.admin-chat-filters,
+.admin-chat-dates,
+.admin-chat-quote {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.admin-chat-model { grid-template-columns: auto minmax(0, 24rem); justify-content: start; align-items: center; }
+.admin-chat-action-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.admin-chat-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.admin-chat-dates { grid-template-columns: repeat(2, minmax(0, max-content)); }
+.admin-chat-search .admin-chat-dates label { display: flex; align-items: center; gap: 6px; }
+.settings-content .admin-chat-search label { margin: 0; }
+.settings-content .admin-chat-search :is(input:not([type=checkbox]), .settings-select) {
+  min-width: 0;
+  min-height: 34px;
+  padding-block: 6px;
+  margin: 0;
+}
+.admin-chat-dates input { width: 9.5rem; max-width: 100%; }
+.admin-chat-search > button { justify-self: start; }
+
+@container (max-width: 420px) {
+  .admin-chat-search .admin-chat-action-row { grid-template-columns: minmax(0, 1fr); }
+  .admin-chat-action-row > button { justify-self: end; }
+  .admin-chat-dates { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 .admin-chat-search article,.admin-chat-search details {padding:.55rem 0}
 .admin-chat-search h3 {margin:.25rem 0}
 .admin-chat-search summary {cursor:pointer}
