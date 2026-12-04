@@ -11,8 +11,10 @@ const record = (value: unknown): value is Record<string, unknown> => !!value && 
 // argument even when it begins with "--".
 const cliFileOptions = new Set(['--file', '--out', '--spec', '--input', '--workspace', '--plan', '--journal', '--selection-load', '--context']);
 
-export function isFormGroupPreview(input: unknown) {
-  if (!record(input) || input.command !== 'form group create' || !Array.isArray(input.args)) return false;
+export function isFastkoreCliPreview(input: unknown) {
+  if (!record(input) || !Array.isArray(input.args)) return false;
+  if (input.command === 'data create validate' || input.command === 'data update validate') return true;
+  if (input.command !== 'form group create') return false;
   const args = input.args;
   return args.some((arg, index) => arg === '--dry-run' && !cliFileOptions.has(args[index - 1]));
 }

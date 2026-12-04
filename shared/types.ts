@@ -126,8 +126,8 @@ export interface TeamUser extends User {
   erpRoles: { installationId: string; roles?: FastkoreRole[] }[];
   projects: { id: string; name: string }[];
 }
-export interface Credential { id: string; userId: string; kind: 'session' | 'api'; hash: string; name: string; createdAt: string; expiresAt?: string; source?: 'local' | 'fastkore'; installationId?: string; externalUserId?: string; externalDisplayName?: string; externalRoles?: FastkoreRole[]; erpDelegation?: StoredErpDelegation; erpDelegationRevoked?: true; erpDelegationLoss?: ErpDelegationLoss; browserParentId?: string }
-export type ErpDelegationLoss = 'expired' | 'binding_changed' | 'grant_unreadable' | 'mcp_token_denied' | 'cli_ticket_denied';
+export interface Credential { id: string; userId: string; kind: 'session' | 'api'; hash: string; name: string; createdAt: string; expiresAt?: string; source?: 'local' | 'fastkore'; installationId?: string; externalUserId?: string; externalDisplayName?: string; externalRoles?: FastkoreRole[]; erpDelegation?: StoredErpDelegation; windowClosed?: true; erpDelegationRevoked?: true; erpDelegationLoss?: ErpDelegationLoss; browserParentId?: string }
+export type ErpDelegationLoss = 'expired' | 'binding_changed' | 'grant_unreadable' | 'webapi_token_denied' | 'mcp_token_denied' | 'cli_ticket_denied';
 export type ErpSessionEnd = 'session_removed' | 'session_expired' | 'logout' | 'login_rotation' | 'identity_link' | 'installation_change' | 'account_change';
 export interface AuditEvent {
   id: string; actorId: string; action: string; targetId: string; createdAt: string;

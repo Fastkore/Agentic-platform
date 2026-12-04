@@ -175,9 +175,10 @@ export class FastkoreMcp {
         const { status, value } = await postErpJson(binding.origin + '/api/ai/user-token',
           JSON.stringify({ version: 1, delegation: delegation.grant, audience: target }), binding, fail);
         if (status === 403) {
-          if (webApi) throw new BridgeError('ERP отклонила выдачу токена WebAPI для чтения вложений. Откройте помощника из Fastkore заново. Если ошибка повторится, обратитесь к администратору.', 403);
-          if (this.sessions.get(credential.id) === state) await this.invalidate(credential.id, 'mcp_token_denied');
-          throw new BridgeError(delegationLossMessage('mcp_token_denied'), 403);
+          if (webApi && record(value)?.code !== 'invalid_delegation') throw new BridgeError('ERP отклонила выдачу токена WebAPI для чтения вложений. Откройте помощника из Fastkore заново. Если ошибка повторится, обратитесь к администратору.', 403);
+          const reason = webApi ? 'webapi_token_denied' : 'mcp_token_denied';
+          if (this.sessions.get(credential.id) === state) await this.invalidate(credential.id, reason);
+          throw new BridgeError(delegationLossMessage(reason), 403);
         }
         if (status === 401) throw new BridgeError('ERP отклонила ключ привязки Fastkore. Проверьте подключение.', 424);
         if (status === 404) throw new BridgeError(webApi ? 'На сервере ERP недоступна выдача токенов WebAPI для вложений.' : 'На сервере ERP недоступна выдача токенов MCP.', 424);

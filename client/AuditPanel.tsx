@@ -126,6 +126,7 @@ function AuditEvents({ request, renderHistory }: { request: Request; renderHisto
     if (event.details?.delegationReason) return {
       expired: 'Истёк срок делегирования', binding_changed: 'Изменилась привязка установки',
       grant_unreadable: 'Не удалось открыть сохранённое разрешение',
+      webapi_token_denied: 'ERP вернула HTTP 403 при выдаче токена WebAPI',
       mcp_token_denied: 'ERP вернула HTTP 403 при выдаче токена MCP',
       cli_ticket_denied: 'ERP вернула HTTP 403 при выдаче билета CLI',
       session_removed: 'Сеанс удалён платформой', session_expired: 'Истёк срок сеанса',

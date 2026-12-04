@@ -21,6 +21,7 @@ export function delegationLossMessage(reason?: Credential['erpDelegationLoss']) 
     : reason === 'binding_changed' ? 'Изменилась привязка платформы к установке ERP.'
     : reason === 'grant_unreadable' ? 'Платформа не смогла прочитать сохранённое делегирование ERP.'
     : reason === 'cli_ticket_denied' ? 'ERP отклонила делегирование сотрудника при выдаче билета CLI.'
+    : reason === 'webapi_token_denied' ? 'ERP отклонила делегирование сотрудника при выдаче токена WebAPI.'
     : reason === 'mcp_token_denied' ? 'ERP отклонила делегирование сотрудника при выдаче токена MCP.'
     : 'Доступ к ERP завершён или отозван.';
   return cause + ' Откройте помощника заново из Fastkore.';

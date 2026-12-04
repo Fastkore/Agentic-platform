@@ -10,6 +10,9 @@ import { canAccessProject, canUseAssistant, erpRolesForUser, observeErpRoles, pr
 import { fastkoreChatSessionMatches } from './fastkore-chat.js';
 
 const derive = promisify(scrypt);
+const expiredWindow = (c: Credential) => !!c.expiresAt && !(Date.parse(c.expiresAt) > Date.now());
+const sameErpUser = (a: Credential, b: Credential) => a.source === 'fastkore' && b.source === 'fastkore' &&
+  a.userId === b.userId && a.installationId === b.installationId && a.externalUserId === b.externalUserId;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 // UserSet.AdministratorRole in Fastkore. Role names can be renamed or reused.
 const fastkoreAdministratorRoleId = '1c3262c9-1105-4340-a9b5-1e0fbeaefe2d';
@@ -101,19 +104,23 @@ export class Access {
     const expiresAt = new Date(Math.min(maxExpiresAt, Date.now() + (external?.source === 'fastkore' ? 1800_000 : 12 * 3600_000))).toISOString();
     const record: Credential = { id: randomUUID(), userId: user.id, kind: 'session', hash: digest(token), name, createdAt: new Date().toISOString(), expiresAt, ...external };
     if (seal) record.erpDelegation = seal(record);
-    data.credentials = data.credentials.filter(c => !c.expiresAt || Date.parse(c.expiresAt) > Date.now());
-    const old = data.credentials.filter(c => c.userId === user.id);
-    for (const c of old.filter(c => c.id !== external?.browserParentId).slice(0, Math.max(0, old.length - 19))) data.credentials.splice(data.credentials.indexOf(c), 1);
+    data.credentials = data.credentials.filter(c => !expiredWindow(c) || this.workspace.hasRunningErpGrant(c));
+    const old = data.credentials.filter(c => c.userId === user.id && !c.windowClosed && !expiredWindow(c));
+    for (const c of old.filter(c => c.id !== external?.browserParentId).slice(0, Math.max(0, old.length - 19))) {
+      if (this.workspace.hasRunningErpGrant(c)) c.windowClosed = true;
+      else data.credentials.splice(data.credentials.indexOf(c), 1);
+    }
     data.credentials.push(record); return { token, user: publicUser(user), expiresAt };
   }
   authenticate(token: string): Principal {
-    const hash = digest(token), credential = this.data.credentials.find(c => c.hash === hash);
+    const hash = digest(token), credential = this.data.credentials.find(c => !c.windowClosed && c.hash === hash);
     return this.authenticateCredential(credential?.id ?? '');
   }
-  authenticateCredential(id: string): Principal {
+  authenticateCredential(id: string, forJob = false): Principal {
     const credential = this.data.credentials.find(c => c.id === id);
     const user = credential && this.data.users.find(u => u.id === credential.userId && !u.disabled);
-    if (!credential || credential.kind !== 'session' || !user || (credential.expiresAt && Date.parse(credential.expiresAt) <= Date.now())
+    if (!credential || credential.kind !== 'session' || !user || (!forJob && credential.windowClosed) ||
+      (expiredWindow(credential) && !(forJob && this.workspace.executingWithErpGrant(credential)))
       || (credential.source === 'fastkore' ? !this.externalCredentialValid?.(credential) : user.role !== 'admin')) throw new BridgeError('Войдите под своей учётной записью.', 401);
     if (credential.browserParentId) {
       const parent = this.data.credentials.find(c => c.id === credential.browserParentId);
@@ -126,7 +133,7 @@ export class Access {
   }
   canOpenBrowserSettings({ user, credential }: Principal) {
     return user.role === 'admin' && !user.disabled && credential.userId === user.id && credential.kind === 'session' &&
-      credential.source === 'fastkore' && !credential.browserParentId && Date.parse(credential.expiresAt ?? '') > Date.now() &&
+      credential.source === 'fastkore' && !credential.windowClosed && !credential.browserParentId && Date.parse(credential.expiresAt ?? '') > Date.now() &&
       !!this.externalCredentialValid?.(credential);
   }
   issueBrowserCode(principal: Principal) {
@@ -232,10 +239,31 @@ export class Access {
       return this.issueSession(current, 'Браузер', undefined, data);
     });
   }
+  async releaseClosedWindow(id: string) {
+    if (!this.data.credentials.some(c => c.id === id && (c.windowClosed || expiredWindow(c)))) return;
+    await this.changeAccess(draft => {
+      if (!this.workspace.store.state.jobs?.some(job => job.credentialId === id)) {
+        draft.security!.credentials = draft.security!.credentials.filter(c => c.id !== id || (!c.windowClosed && !expiredWindow(c)));
+      }
+    });
+  }
+  closeFastkoreWindow(principal: Principal) {
+    const id = principal.credential.id;
+    if (principal.credential.source !== 'fastkore' || principal.credential.browserParentId) throw new BridgeError('Требуется сеанс Fastkore.', 403);
+    return this.changeAccess(draft => {
+      const credentials = draft.security!.credentials;
+      const session = credentials.find(c => c.id === id);
+      const hasJobs = this.workspace.store.state.jobs?.some(job => job.credentialId === id);
+      if (session && hasJobs) session.windowClosed = true; // The running job still uses the sealed grant bound to this credential.
+      draft.security!.credentials = credentials.filter(c => c.browserParentId !== id && (c.id !== id || hasJobs));
+      return { ok: true };
+    });
+  }
   logout(principal: Principal) {
     return this.changeAccess(draft => {
       const data = draft.security!;
-      data.credentials = data.credentials.filter(c => c.id !== principal.credential.id);
+      data.credentials = data.credentials.filter(c => c.id !== principal.credential.id &&
+        (principal.credential.browserParentId || !sameErpUser(c, principal.credential) || !(c.windowClosed || expiredWindow(c))));
       return { ok: true };
     }, 'logout');
   }
@@ -272,18 +300,29 @@ export class Access {
         this.audit(user.id, 'sso.user.create', user.id, data);
       } else user.name = identity.displayName;
       observeErpRoles(draft, identity.installationId, identity.externalUserId, identity.roles, new Date().toISOString());
-      const previous = previousToken ? data.credentials.find(c => c.source === 'fastkore' && c.hash === digest(previousToken)) : undefined;
-      if (previousToken) data.credentials = data.credentials.filter(c => c.source !== 'fastkore' || c.hash !== digest(previousToken));
+      const previous = previousToken ? data.credentials.find(c => c.source === 'fastkore' && !c.windowClosed && c.hash === digest(previousToken)) : undefined;
+      const roleIds = (roles: Credential['externalRoles']) => JSON.stringify((roles ?? []).map(r => r.id).sort());
+      const sameIdentity = (c: Credential) => c.installationId === identity.installationId && c.externalUserId === identity.externalUserId && c.userId === user.id;
+      data.credentials = data.credentials.filter(c => {
+        if (c.source !== 'fastkore') return true;
+        const matches = sameIdentity(c);
+        const sameRoles = roleIds(c.externalRoles) === roleIds(identity.roles);
+        const inUse = this.workspace.hasRunningErpGrant(c);
+        if (matches && !sameRoles && (c.windowClosed || expiredWindow(c) || inUse)) return false;
+        if (c.id !== previous?.id) return true;
+        if (!matches || !sameRoles || !identity.delegation || !inUse) return false;
+        c.windowClosed = true;
+        return true;
+      });
       this.audit(user.id, 'sso.login', identity.installationId, data);
       const { delegation } = identity;
       const issued = this.issueSession(user, 'Fastkore', { source: 'fastkore', installationId: identity.installationId, externalUserId: identity.externalUserId,
         externalDisplayName: identity.displayName, externalRoles: identity.roles },
         data, delegation && seal ? credential => seal(credential, delegation) : undefined);
       const next = data.credentials.at(-1)!;
-      const roleIds = (c: Credential) => JSON.stringify((c.externalRoles ?? []).map(r => r.id).sort());
       const runId = previous && next.erpDelegation && !previous.browserParentId && previous.userId === next.userId &&
         previous.installationId === next.installationId && previous.externalUserId === next.externalUserId &&
-        Date.parse(previous.expiresAt ?? '') > Date.now() && roleIds(previous) === roleIds(next) ? recover?.(previous) : undefined;
+        Date.parse(previous.expiresAt ?? '') > Date.now() && roleIds(previous.externalRoles) === roleIds(next.externalRoles) ? recover?.(previous) : undefined;
       if (runId && previous) draft.recoveryJob = { runId, oldCredentialId: previous.id, newCredentialId: next.id };
       return { ...issued, recoveredRun: runId };
     }, 'login_rotation');
@@ -297,7 +336,7 @@ export class Access {
         credential.erpDelegationLoss = reason;
         return this.audit(credential.userId, 'erp.delegation.invalidated', id, draft.security, {
           sessionId: id, installationId: credential.installationId, delegationReason: reason,
-          status: reason === 'mcp_token_denied' || reason === 'cli_ticket_denied' ? 403 : undefined,
+          status: reason === 'webapi_token_denied' || reason === 'mcp_token_denied' || reason === 'cli_ticket_denied' ? 403 : undefined,
         });
       }
     });

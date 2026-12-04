@@ -32,7 +32,8 @@ export function fastkorePrompt(context: FastkoreContext | undefined, tools?: Cod
   if (!context) {
     if (!reference) lines.push('Контекст открытой папки пока недоступен. Текущий объект, выделение и фильтр неизвестны.');
   } else if (context.view === 'none') {
-    if (!reference) lines.push('Главное окно Fastkore. Открытого объекта или списка и выделенных записей нет.');
+    if (context.chat_key === 'home') lines.push('Текущий экран Fastkore (home) — главная страница с общими плитками. Открытого объекта или списка и выделенных записей нет.');
+    else if (!reference) lines.push('Главное окно Fastkore. Открытого объекта или списка и выделенных записей нет.');
   } else {
     const { filter_display, filter_xml, entity_uri, ...fields } = context;
     const { view, entity_ids, entity_set_name, entity_name, tile_name, folder_name, entity_types } = fields;

@@ -236,7 +236,7 @@ test('file writing is controlled by ERP roles even with legacy server and agent 
     assert.equal(f.workspace.corporate.projectChat(f.project).allowWrite, false);
     const status = () => f.asCookie(session, 'GET', '/api/status');
     assert.equal((await status()).json().toolPermissions.fileWrite, true);
-    const revoked = t.mock.method(f.workspace, 'revokeFileWrites');
+    const revoked = t.mock.method(f.workspace, 'recheckRunningJobs');
     const url = '/api/admin/erp-roles/' + f.id + '/' + role.id + '/permissions';
     const denied = await f.req('PATCH', url, f.admin, { mcp: true, cli: true, fileWrite: false, revision: 0 });
     assert.equal(denied.statusCode, 200);

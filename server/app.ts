@@ -36,7 +36,7 @@ import { executionProviders, gigaChatScopes, type ExecutionProvider, type GigaCh
 import { canAccessProject, canRenameProject, canUseAssistant, creationRoles, projectRoleOptions, erpRoleCatalog, restoreErpRoles, erpRolePermissions, erpCredentialPermissions, erpFileWriteAllowed, internetCredentialPermissions, isErpReadOnly, erpReadOnlyMessage, fastkoreReadCommands } from './erp-roles.js';
 import { withInternetTools } from './internet-tools.js';
 import { withFastkoreCliDescription, type CodexTools } from './codex-tools.js';
-import { formatFastkoreCliResult, isFormGroupPreview, withFastkoreCliCommands } from './fastkore-cli-tools.js';
+import { formatFastkoreCliResult, isFastkoreCliPreview, withFastkoreCliCommands } from './fastkore-cli-tools.js';
 import { withFastkoreHtml } from './fastkore-html-tools.js';
 import { withFastkoreCardLinks } from './fastkore-card-links.js';
 import { executionConcurrencySchema } from './execution-concurrency.js';
@@ -44,7 +44,7 @@ import type { AgentProfile, Credential, Dataset, FastkoreAuthentication, Fastkor
 import type { AuditEvent, ProjectRolePolicy, ProjectRoleSettings, RelatedChatSummary, Run, UnassignedChatSummary, UserRecord } from '../shared/types.js';
 import { agentToolIds } from '../shared/agent-tools.js';
 import { operationIds, projectChatGrantId } from './corporate.js';
-import { FastkoreSso, loadSsoKey, cookieToken, csrfFor, validCsrf, setSessionCookie, setStartCookie, startCookie, normalizeTheme, uuid, type InstallationPatch, type PairingClient, type Theme, type TicketValidator } from './fastkore.js';
+import { FastkoreSso, delegationLossMessage, loadSsoKey, cookieToken, csrfFor, validCsrf, setSessionCookie, setStartCookie, startCookie, normalizeTheme, uuid, type InstallationPatch, type PairingClient, type Theme, type TicketValidator } from './fastkore.js';
 
 export function addresses(port: number, lan: boolean) {
   const urls = [`http://127.0.0.1:${port}`];
@@ -114,12 +114,14 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   if (!ssoKey && process.env.BRIDGE_SSO_CONFIG) throw new Error('Обновите конфигурацию Fastkore до ТЗ 1.1 и задайте BRIDGE_SSO_KEY_FILE.');
   if (ssoKey && (!publicOrigin || !trustedProxies.length || (!workspace.isolatedCodex && process.env.BRIDGE_EXECUTION !== 'disabled'))) throw new Error('Fastkore SSO требует HTTPS origin, доверенный proxy и изолированный исполнитель либо отключённое выполнение.');
   const access = new Access(workspace), sso = ssoKey && new FastkoreSso(workspace.store, ssoKey, publicOrigin!, options.ticketValidator, options.pairingClient);
+  workspace.releaseClosedWindow = id => access.releaseClosedWindow(id);
   const recoveryWindow = (request: FastifyRequest) => {
     const value = request.headers['x-fastkore-window'];
     return typeof value === 'string' && /^[a-zA-Z0-9-]{32,64}$/.test(value) ? createHash('sha256').update(value).digest('hex') : undefined;
   };
   const fastkoreMcp = sso ? new FastkoreMcp(sso, (id, reason) => {
-    if (reason === 'mcp_token_denied' || reason === 'cli_ticket_denied' || reason === 'expired') workspace.pauseErpRuns(id, erpInvocation.getStore()?.runId);
+    if (reason === 'expired') workspace.pauseErpRuns(id, erpInvocation.getStore()?.runId);
+    else workspace.stopErpRuns(id, delegationLossMessage(reason));
     return access.forgetErpDelegation(id, reason);
   }) : undefined;
   const cliSocket = process.env.BRIDGE_FASTKORE_CLI_SOCKET;
@@ -173,6 +175,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   }
   const accountWorker = process.env.BRIDGE_CODEX_SOCKET && new RemoteCodexRunner(process.env.BRIDGE_CODEX_SOCKET);
   access.onSessionsRemoved = (sessions, reason) => {
+    for (const session of sessions) workspace.stopErpRuns(session.id, 'Доступ к заданию отозван.');
     for (const session of sessions) void fastkoreMcp?.revoke(session).then(result => {
       if (!session.erpDelegation) return;
       workspace.store.recordAudit({ actorId: session.userId, targetId: session.id, action: 'erp.delegation.session_ended',
@@ -185,7 +188,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
     const forceReadOnly = options?.forceReadOnly === true;
     const session = () => {
       authorize();
-      return access.authenticateCredential(credentialId).credential;
+      return access.authenticateCredential(credentialId, !!run).credential;
     };
     const credential = session();
     const accessAtStart = erpToolAccess(credential);
@@ -297,7 +300,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
     if (!first.tools) return first;
     const tools: CodexTools = { definitions: first.tools.definitions, call: async (name, args, callSignal) => {
       const read = name === 'fastkore_cli_execute'
-        ? fastkoreReadCommands.has(String((args as { command?: string } | null)?.command)) || isFormGroupPreview(args)
+        ? fastkoreReadCommands.has(String((args as { command?: string } | null)?.command)) || isFastkoreCliPreview(args)
         : isReadOnlyMcpTool(name) || ['fastkore_cli_catalog', 'fastkore_cli_describe', 'fastkore_cli_command_describe',
           'fastkore_cli_html_show', 'fastkore_cli_html_image', 'fastkore_cli_card_link', 'fastkore_read_attachment'].includes(name);
       for (;;) {
@@ -347,7 +350,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   };
   const conversations = new ConversationSearch(access);
   workspace.conversationSearch = conversations;
-  workspace.conversationPrincipal = id => access.authenticateCredential(id);
+  workspace.conversationPrincipal = id => access.authenticateCredential(id, true);
   const viewChat = (request: FastifyRequest, chat: ReturnType<Workspace['chat']>) => conversations.view(chat, principal(request));
   const chatIdentityMatches = (p: Principal, chat: ReturnType<Workspace['chat']>) => fastkoreChatSessionMatches(chat, p.credential);
   const requestRun = (request: FastifyRequest<{ Params: { runId: string } }>) => {
@@ -626,6 +629,11 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
     schema: { body: object({ interfaceScale: { type: 'integer', enum: [...interfaceScales] } }, ['interfaceScale']) },
   }, request => access.changeInterfaceScale(() => principal(request), request.body.interfaceScale));
   app.post<{ Body: { username: string; name: string; password: string } }>('/api/auth/setup', { schema: { body: object({ username: string(48), name: string(100), password }, ['username', 'name', 'password']) } }, async request => access.setup(() => principal(request), request.body.username, request.body.name, request.body.password));
+  app.post('/api/auth/close-window', async (request, reply) => {
+    const result = await access.closeFastkoreWindow(principal(request));
+    reply.header('Set-Cookie', setSessionCookie('', 0));
+    return result;
+  });
   app.post('/api/auth/logout', async (request, reply) => { const p = principal(request); const result = await access.logout(p); if (p.credential.source === 'fastkore') reply.header('Set-Cookie', setSessionCookie('', 0)); return result; });
   app.post<{ Body: { currentPassword: string; password: string } }>('/api/auth/password', { schema: { body: object({ currentPassword: string(200), password }, ['currentPassword', 'password']) } }, async request => access.changePassword(principal(request), request.body.currentPassword, request.body.password));
   app.get<{ Querystring: { includeDeleted?: 'true' } }>('/api/users',
@@ -707,13 +715,12 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
           ...(value.codeExecution || request.body.codeExecution !== undefined ? { codeExecution: value.codeExecution } : {}),
           webSearch: value.webSearch, webRead: value.webRead, webRequests: value.webRequests, revision: value.revision };
       });
-      if (!result.fileWrite) workspace.revokeFileWrites();
-      if (!result.assistant) workspace.revokeAssistantRuns();
+      workspace.recheckRunningJobs();
       return result;
     });
   app.delete<{ Params: { installationId: string; roleId: string } }>('/api/admin/erp-roles/:installationId/:roleId', async request => {
     admin(request);
-    return workspace.store.changeAccess(draft => {
+    const result = await workspace.store.changeAccess(draft => {
       admin(request);
       const { installationId, roleId } = request.params;
       const roles = draft.sso?.roles;
@@ -733,6 +740,8 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
       draft.security?.audit.splice(1000);
       return { ok: true };
     });
+    workspace.recheckRunningJobs();
+    return result;
   });
   app.post<{ Body: { username: string; name: string; password: string; role: User['role']; roleId?: string } }>('/api/users', { schema: { body: object({ username: string(48), name: string(100), password, role: { enum: ['admin', 'employee'] }, roleId: identifier }, ['username', 'name', 'password', 'role']) } }, async (request, reply) => reply.code(201).send(await access.createUser(localAdmin(request), request.body)));
   app.patch<{ Params: { userId: string }; Body: { disabled?: boolean; password?: string; name?: string; roleId?: string; role?: User['role'] } }>('/api/users/:userId', { schema: { body: object({ disabled: { type: 'boolean' }, password, name: string(100), roleId: identifier, role: { enum: ['admin', 'employee'] } }) } }, async request => access.updateUser(() => principal(request), request.params.userId, request.body));
@@ -1095,7 +1104,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   }, request => workspace.changeFileStorage(request.body.provider, () => { settingsAdmin(request); }));
   app.get('/api/diagnostics', async request => { admin(request); return { text: (await readFile(path.join(workspace.store.root, 'diagnostics.log'), 'utf8').catch(() => '')).slice(-12_000) }; });
   workspace.prepareInternetTools = (other, credentialId, authorize) => withInternetTools(other,
-    () => { authorize(); return internetCredentialPermissions(workspace.store.state, access.authenticateCredential(credentialId()).credential); },
+    () => { authorize(); return internetCredentialPermissions(workspace.store.state, access.authenticateCredential(credentialId(), true).credential); },
     authorize, (query, signal) => accountWorker ? accountWorker.searchInternet(query, signal)
       : Promise.resolve({ success: false, text: 'Интернет-поиск требует отдельного исполнителя.' }));
   const accountAccess = (request: FastifyRequest, changing = false) => {
@@ -1536,7 +1545,7 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
       reasoningEffort: { enum: ['low', 'medium', 'high', 'xhigh'] }, revision: { type: 'integer', minimum: 0, maximum: 2147483647 } }, ['revision']) },
   }, async request => {
     const saved = await workspace.saveAssistantSettings(request.body, () => settingsAdmin(request));
-    if (!saved.enabled) workspace.revokeAssistantRuns();
+    if (!saved.enabled) workspace.recheckRunningJobs();
     return saved;
   });
   const requireAssistant = (request: FastifyRequest) => {
@@ -1737,6 +1746,6 @@ export async function createApp(workspace: Workspace, options: AppOptions = {}) 
   app.setNotFoundHandler((_request, reply) => reply.code(404).send({ error: 'Адрес не найден.' }));
   app.addHook('onClose', async () => { await workspace.shutdown(); });
   workspace.requestReviews.start();
-  workspace.start(job => { if (job.credentialId) access.authenticateCredential(job.credentialId); });
+  workspace.start(job => { if (job.credentialId) access.authenticateCredential(job.credentialId, true); });
   return app;
 }

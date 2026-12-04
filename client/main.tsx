@@ -1312,8 +1312,10 @@ function App() {
       return;
     }
     const link = !isAssistant && relatedDraftKey ? currentErpContext.current : undefined;
+    const screen = currentErpContext.current.snapshot;
+    const includeAssistantScreen = screen?.view === 'none' ? screen.chat_key === 'home' : attachScreenContext;
     const { snapshot } = isAssistant
-      ? { snapshot: attachScreenContext && currentErpContext.current.snapshot?.view !== 'none' ? currentErpContext.current.snapshot : undefined }
+      ? { snapshot: includeAssistantScreen ? screen : undefined }
       : (currentErpContext.current.active || matchesErpChat || (!chat?.linkedToFastkore &&
           (canReadFastkore || otherSpecialists.some(agent => agent.toolIds.includes('fastkore')))) ? currentErpContext.current : {});
     if (!canSend) return;

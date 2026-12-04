@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
@@ -173,7 +174,7 @@ function addUsage(first?: Usage, second?: Usage): Usage | undefined {
 
 export class Workspace {
   readonly recovery = new RunRecovery();
-  private readonly recoveryRights = new WeakMap<Job, { cli: boolean; mcp: boolean; readOnly: boolean }>();
+  private readonly admittedErpRights = new WeakMap<Job, { cli: boolean; mcp: boolean; readOnly: boolean }>();
 
   pauseErpRuns(credentialId: string, originatingRun?: string) {
     for (const job of this.store.state.jobs ?? []) {
@@ -187,6 +188,19 @@ export class Workspace {
         });
         this.store.recordAudit({ actorId: job.authorId!, targetId: job.runId, action: 'erp.run.paused',
           details: { runId: job.runId, sessionId: credentialId } });
+      }
+    }
+  }
+
+  releaseClosedWindow?: (credentialId: string) => Promise<void>;
+
+  stopErpRuns(credentialId: string, reason: string) {
+    for (const job of this.store.state.jobs ?? []) {
+      if (job.credentialId !== credentialId) continue;
+      const entry = this.active.get(job.runId);
+      if (entry) {
+        entry.run.error = reason;
+        entry.cancel.abort();
       }
     }
   }
@@ -257,9 +271,27 @@ export class Workspace {
       closedAnalysisVerified: () => process.env.BRIDGE_LIBRARY_CLOSED_ANALYSIS === 'verified' && this.isolatedCodex,
     };
   }
+  private readonly executingRun = new AsyncLocalStorage<string>();
+
+  // A window's expiry may be crossed only by the same already-running job with a live ERP grant.
+  hasRunningErpGrant(credential: Credential, runId?: string) {
+    if (credential.source !== 'fastkore' || credential.browserParentId || credential.erpDelegationRevoked ||
+        !credential.erpDelegation || !(credential.erpDelegation.expiresAt > Date.now())) return false;
+    return this.store.state.jobs?.some(job => {
+      if ((runId && job.runId !== runId) || job.authorId !== credential.userId || job.credentialId !== credential.id) return false;
+      const entry = this.active.get(job.runId);
+      return entry?.run.status === 'running' && !entry.cancel.signal.aborted;
+    }) ?? false;
+  }
+
+  executingWithErpGrant(credential: Credential) {
+    const id = this.executingRun.getStore();
+    return !!id && this.hasRunningErpGrant(credential, id);
+  }
+
   private projectCredential(userId: string, credentialId?: string) {
     return credentialId ? this.store.state.security?.credentials.find(credential => credential.id === credentialId &&
-      credential.userId === userId && (!credential.expiresAt || Date.parse(credential.expiresAt) > Date.now())) : undefined;
+      credential.userId === userId && (!credential.expiresAt || Date.parse(credential.expiresAt) > Date.now() || this.executingWithErpGrant(credential))) : undefined;
   }
   readonly corporate: CorporateAccess;
   conversationSearch?: import('./conversation-search.js').ConversationSearch;
@@ -1429,7 +1461,7 @@ export class Workspace {
       if (run.chatId && [...this.active.values()].some(entry => entry.run.projectId === run.projectId && entry.run.chatId === run.chatId)) continue;
       const entry = { run, cancel: new AbortController(), task: Promise.resolve() };
       this.active.set(run.id, entry);
-      entry.task = this.execute(entry);
+      entry.task = this.executingRun.run(run.id, () => this.execute(entry));
       void entry.task.catch(() => {}); // execute persists failures; shutdown also awaits these promises.
     }
   }
@@ -1450,7 +1482,7 @@ export class Workspace {
       if (!actor) throw new BridgeError('Доступ к заданию отозван.', 403);
       const credential = this.projectCredential(actor.id, job.credentialId);
       if (job.credentialId && !credential) throw new BridgeError('Сеанс или ключ задания отозван.', 403);
-      const admitted = this.recoveryRights.get(job);
+      const admitted = this.admittedErpRights.get(job);
       if (admitted && credential) {
         const allowed = erpCredentialPermissions(this.store.state, credential);
         if ((admitted.cli && !allowed.cli) || (admitted.mcp && !allowed.mcp) ||
@@ -1546,15 +1578,18 @@ export class Workspace {
     try {
       if (!job) throw new BridgeError('Не найдено сохранённое содержимое задания.', 500);
       this.executionAllowed();
-      const owner = job.recoveryWindow && job.authorId && this.projectCredential(job.authorId, job.credentialId);
-      if (owner && owner.source === 'fastkore') this.recoveryRights.set(job, {
+      const owner = job.authorId && this.projectCredential(job.authorId, job.credentialId);
+      if (owner && owner.source === 'fastkore') this.admittedErpRights.set(job, {
         ...erpCredentialPermissions(this.store.state, owner), readOnly: isErpReadOnly(this.store.state, owner),
       });
       this.checkJob(job, run);
       run.status = 'running'; run.startedAt = new Date().toISOString(); run.progress = 'Проверяем подключение Codex…';
       const timing = run.timing = { queueMs: Math.max(0, Date.parse(run.startedAt) - Date.parse(run.createdAt)), tools: {} } as NonNullable<Run['timing']>;
       await this.store.saveRun(run);
-      revocation = setInterval(() => { try { this.checkJob(job, run); } catch { revoked = true; cancel.abort(); } }, 200);
+      revocation = setInterval(() => {
+        if (cancel.signal.aborted) return;
+        try { this.checkJob(job, run); } catch { revoked = true; cancel.abort(); }
+      }, 200);
       const signal = cancel.signal;
       const connectionStarted = performance.now();
       const { cliPath, info } = await this.requireChatGPT(signal, run.model).finally(() => { timing.connectionMs = elapsedMs(connectionStarted); });
@@ -1623,7 +1658,10 @@ export class Workspace {
         if (chat) chat.lastCompletedReplyId = previousReplyId;
         run.status = 'error'; run.response = undefined; run.error = 'Не удалось сохранить результат на диске.'; this.stopping = true;
       }
-      finally { this.active.delete(run.id); this.pump(); }
+      finally {
+        try { if (job?.credentialId) await this.releaseClosedWindow?.(job.credentialId); }
+        finally { this.active.delete(run.id); this.pump(); }
+      }
     }
   }
   private chatOpening(chat: Chat, run: Run, authorId: string | undefined, credential: Credential | undefined, requestScope: string,
@@ -2326,20 +2364,15 @@ export class Workspace {
     }
     return { result };
   }
-  revokeFileWrites() {
-    for (const [id, entry] of this.active) {
-      const job = this.store.state.jobs?.find(item => item.runId === id && item.fileWrite);
-      const credential = job?.authorId && this.projectCredential(job.authorId, job.credentialId);
-      if (credential && credential.source === 'fastkore' && !erpFileWriteAllowed(this.store.state, credential)) entry.cancel.abort();
-    }
-  }
-  revokeAssistantRuns() {
-    for (const [id, entry] of this.active) {
-      if (entry.run.projectId !== assistantProjectId) continue;
-      const job = this.store.state.jobs?.find(item => item.runId === id);
-      const actor = job?.authorId ? this.store.state.security?.users.find(u => u.id === job.authorId && !u.disabled) : undefined;
-      const credential = actor ? this.projectCredential(actor.id, job?.credentialId) : undefined;
-      if (!actor || !canUseAssistant(this.store.state, actor, credential)) entry.cancel.abort();
+  recheckRunningJobs() {
+    for (const job of this.store.state.jobs ?? []) {
+      const entry = this.active.get(job.runId);
+      if (entry?.run.status !== 'running' || entry.cancel.signal.aborted) continue;
+      try { this.executingRun.run(job.runId, () => this.checkJob(job, entry.run)); }
+      catch {
+        entry.run.error = 'Доступ к заданию отозван.';
+        entry.cancel.abort();
+      }
     }
   }
   stopExecutionAccount(id: string) {

@@ -9,6 +9,7 @@ import { Store } from '../server/store.js';
 import { Workspace } from '../server/workspace.js';
 import { CodexClient, type CodexRequest, type CodexRunner } from '../server/codex.js';
 import { markErpDispatch } from '../server/run-recovery.js';
+import { FastkoreSso } from '../server/fastkore.js';
 import { FastkoreMcp } from '../server/fastkore-mcp.js';
 import { FastkoreCli } from '../server/fastkore-cli.js';
 import { createApp } from '../server/app.js';
@@ -75,7 +76,7 @@ test('Android resumes one live model call across two SSO exchanges and stops on 
       if (name === 'fastkore_UpdateOrder') {
         if (!sessions.size) {
           sessions.add(credential.id);
-          await this.invalidate(credential.id, 'cli_ticket_denied');
+          await this.invalidate(credential.id, 'expired');
           return { success: false, text: 'CLI ticket denied before dispatch' };
         }
         markErpDispatch();
@@ -84,7 +85,7 @@ test('Android resumes one live model call across two SSO exchanges and stops on 
       }
       sessions.add(credential.id);
       if (sessions.size < 3 || denyReads) {
-        await this.invalidate(credential.id, 'mcp_token_denied');
+        await this.invalidate(credential.id, 'expired');
         return { success: false, text: 'denied' };
       }
       return { success: true, text: 'orders' };
@@ -162,7 +163,141 @@ test('Android resumes one live model call across two SSO exchanges and stops on 
   } finally { await f.app.close(); }
 });
 
-test('a failed form group preview reaches the model while an uncertain write stops the Android run', async t => {
+test('closing an Android window lets its job finish, while denial stops a detached job', async t => {
+  let started = Promise.withResolvers<void>();
+  let proceed = Promise.withResolvers<void>();
+  let denied = false;
+  t.mock.method(FastkoreMcp.prototype, 'prepare', async function (this: FastkoreMcp, credential: { id: string }) {
+    return { tools: { definitions: [{ name: 'fastkore_GetOrders', type: 'function', inputSchema: {}, description: 'orders' }],
+      call: async () => {
+        if (denied) await this.invalidate(credential.id, 'mcp_token_denied');
+        return { success: !denied, text: denied ? 'denied' : 'orders' };
+      } } };
+  });
+  const f = await fixture(async (input, _events, signal) => {
+    started.resolve();
+    await proceed.promise;
+    const result = await input.tools!.call('fastkore_GetOrders', {}, signal);
+    signal.throwIfAborted();
+    return { sessionId: randomUUID(), response: result.text };
+  }, true);
+  try {
+    const external = randomUUID(), role = { id: randomUUID(), name: 'Сотрудник' };
+    const employee = await f.enter('Анна', external, [role]);
+    const installation = employee.projectRoles[0].installationId;
+    await f.setRoleAssistant(installation, role.id, true);
+    await f.req('PATCH', '/api/admin/fastkore/installations/' + installation, f.admin, { mcpUrl: 'https://erp.example.test/webapi/mcp' });
+    let { cookie } = await f.enter('Анна', external, [role]);
+    const chat = (await f.req('POST', '/api/assistant/chats', cookie, {})).json();
+    const sso = new FastkoreSso(f.store, f.erp.options.ssoKey!, f.erp.options.publicOrigin!);
+    for (denied of [false, true]) {
+      const run = await f.req('POST', '/api/assistant/chats/' + chat.id + '/messages', cookie, { text: 'Заказы' }, { 'x-fastkore-window': randomUUID() });
+      assert.equal(run.statusCode, 202);
+      await started.promise;
+      assert.equal((await f.req('POST', '/api/auth/close-window', cookie)).statusCode, 200);
+      assert.equal((await f.req('GET', '/api/status', cookie)).statusCode, 401);
+      const session = f.store.state.security!.credentials.find(c => c.windowClosed)!;
+      assert.ok(sso.openDelegation(session, session.erpDelegation!.revision));
+      cookie = (await f.enter('Анна', external, [role], cookie)).cookie;
+      proceed.resolve();
+      await waitIdle(f.workspace);
+      const stored = f.store.state.runs.find(r => r.id === run.json().id);
+      assert.equal(stored?.status, denied ? 'cancelled' : 'complete');
+      if (denied) assert.match(stored?.error ?? '', /ERP отклонила/);
+      assert.ok(!f.store.state.security!.credentials.some(c => c.id === session.id));
+      const reopened = await f.req('GET', '/api/assistant/chats/' + chat.id, cookie);
+      assert.equal(reopened.statusCode, 200);
+      assert.match(reopened.body, /orders/);
+      started = Promise.withResolvers<void>();
+      proceed = Promise.withResolvers<void>();
+    }
+  } finally { proceed.resolve(); await f.app.close(); }
+});
+
+test('only the running ERP job can outlive its window, until the grant ends or access is revoked', async t => {
+  const oldSocket = process.env.BRIDGE_FASTKORE_CLI_SOCKET;
+  process.env.BRIDGE_FASTKORE_CLI_SOCKET = 'test-runner';
+  t.after(() => {
+    if (oldSocket === undefined) delete process.env.BRIDGE_FASTKORE_CLI_SOCKET;
+    else process.env.BRIDGE_FASTKORE_CLI_SOCKET = oldSocket;
+  });
+  t.mock.method(FastkoreCli.prototype, 'checkTrust', async () => ({ htmlFields: false }));
+  let reads = 0, denyTicket = false;
+  t.mock.method(FastkoreCli.prototype, 'run', async (_operation, sso, current, forget) => {
+    const credential = current();
+    assert.ok(sso.openDelegation(credential, credential.erpDelegation.revision));
+    if (denyTicket) {
+      await forget(credential.id);
+      throw new Error('ERP denied the CLI ticket');
+    }
+    reads++;
+    return { success: true, exitCode: 0, data: { count: 1 } };
+  });
+  const now = Date.now;
+  let offset = 0;
+  t.mock.method(Date, 'now', () => now() + offset);
+  let started = Promise.withResolvers<AbortSignal>();
+  let resume = Promise.withResolvers<void>();
+  const f = await fixture(async (input, _events, signal) => {
+    started.resolve(signal);
+    await resume.promise;
+    signal.throwIfAborted();
+    const result = await input.tools!.call('fastkore_cli_execute', { command: 'data query', args: [] }, signal);
+    assert.equal(result.success, true, result.text);
+    return { sessionId: randomUUID(), response: 'Готово' };
+  }, true);
+  try {
+    const external = randomUUID(), role = { id: randomUUID(), name: 'Тест' };
+    const first = await f.enter('Анна', external, [role]);
+    await f.setRoleAssistant(first.projectRoles[0].installationId, role.id, true);
+    for (const scenario of ['complete', 'logout', 'role removed', 'grant expired', 'ERP denied', 'CLI disabled']) {
+      started = Promise.withResolvers<AbortSignal>();
+      resume = Promise.withResolvers<void>();
+      const { cookie } = await f.enter('Анна', external, [role]);
+      const chat = (await f.req('POST', '/api/assistant/chats', cookie, {})).json();
+      const url = '/api/assistant/chats/' + chat.id + '/messages';
+      const run = await f.req('POST', url, cookie, { text: 'Проверка' });
+      assert.equal(run.statusCode, 202, run.body);
+      const signal = await started.promise;
+      const id = f.store.state.jobs!.find(j => j.runId === run.json().id)!.credentialId!;
+      const queued = scenario === 'complete' ? await f.req('POST', url, cookie, { text: 'В очереди' }) : undefined;
+      const before = reads;
+      offset += 31 * 60_000;
+      assert.equal((await f.req('GET', '/api/status', cookie)).statusCode, 401);
+      assert.equal((await f.req('POST', url, cookie, { text: 'Новый запрос' })).statusCode, 401);
+      const next = await f.enter('Анна', external, scenario === 'role removed' ? [] : [role],
+        scenario === 'complete' ? cookie : undefined);
+      if (scenario === 'logout') assert.equal((await f.req('POST', '/api/auth/logout', next.cookie)).statusCode, 200);
+      if (scenario === 'grant expired') offset += 30 * 60_000;
+      if (scenario === 'CLI disabled') {
+        const url = '/api/admin/erp-roles/' + first.projectRoles[0].installationId + '/' + role.id + '/permissions';
+        assert.equal((await f.req('PATCH', url, f.admin, { revision: 1, mcp: true, cli: false, assistant: true })).statusCode, 200);
+        assert.ok(signal.aborted);
+      }
+      denyTicket = scenario === 'ERP denied';
+      if (denyTicket) resume.resolve();
+      if (scenario !== 'complete') {
+        if (!signal.aborted) await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(Error('Run did not stop after ' + scenario)), 2000);
+          signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+        });
+      }
+      resume.resolve();
+      await waitIdle(f.workspace);
+      const saved = f.store.state.runs.find(r => r.id === run.json().id)!;
+      assert.equal(saved.status, scenario === 'complete' ? 'complete' : 'cancelled', scenario + ': ' + saved.error);
+      if (denyTicket) assert.match(saved.error ?? '', /ERP отклонила/);
+      if (queued) {
+        assert.equal(queued.statusCode, 202);
+        assert.notEqual(f.store.state.runs.find(r => r.id === queued.json().id)?.status, 'complete');
+      }
+      assert.equal(reads - before, scenario === 'complete' ? 1 : 0);
+      assert.ok(!f.store.state.security!.credentials.some(c => c.id === id));
+    }
+  } finally { resume.resolve(); await f.app.close(); }
+});
+
+test('failed CLI previews reach the model while an uncertain write stops the Android run', async t => {
   const socket = process.env.BRIDGE_FASTKORE_CLI_SOCKET;
   process.env.BRIDGE_FASTKORE_CLI_SOCKET = 'test-runner';
   t.after(() => {
@@ -176,9 +311,10 @@ test('a failed form group preview reaches the model while an uncertain write sto
   });
 
   let cliArgs: string[] = [];
+  let cliCommand = 'form group create';
   const f = await fixture(async (input, _events, signal) => {
     assert.ok(input.tools);
-    const result = await input.tools.call('fastkore_cli_execute', { command: 'form group create', args: cliArgs }, signal);
+    const result = await input.tools.call('fastkore_cli_execute', { command: cliCommand, args: cliArgs }, signal);
     signal.throwIfAborted();
     assert.equal(result.success, false);
     assert.match(result.text, /Invalid form spec/);
@@ -191,12 +327,16 @@ test('a failed form group preview reaches the model while an uncertain write sto
     const { cookie } = await f.enter('Анна', external, [role]);
     const chat = (await f.req('POST', '/api/assistant/chats', cookie, {})).json();
     const window = { 'x-fastkore-window': randomUUID() };
-    for (const [args, expected] of [
-      [['--spec', 'group.json', '--json', '--dry-run'], 'complete'],
-      [['--spec', 'group.json'], 'cancelled'],
-      [['--spec', '--dry-run'], 'cancelled'],
-      [['--spec', 'group.json', '--dry-run=false'], 'cancelled'],
+    for (const [command, args, expected] of [
+      ['data update validate', [], 'complete'],
+      ['data create validate', [], 'complete'],
+      ['data update', [], 'cancelled'],
+      ['form group create', ['--spec', 'group.json', '--json', '--dry-run'], 'complete'],
+      ['form group create', ['--spec', 'group.json'], 'cancelled'],
+      ['form group create', ['--spec', '--dry-run'], 'cancelled'],
+      ['form group create', ['--spec', 'group.json', '--dry-run=false'], 'cancelled'],
     ] as const) {
+      cliCommand = command;
       cliArgs = [...args];
       const response = await f.req('POST', '/api/assistant/chats/' + chat.id + '/messages', cookie, { text: 'Изменить форму' }, window);
       assert.equal(response.statusCode, 202, response.body);
@@ -379,6 +519,10 @@ test('fastkorePrompt reference mode frames attached screen as optional and keeps
   const withoutScreen = fastkorePrompt(undefined, undefined, true, 'reference');
   assert.match(withoutScreen, /Общесистемный запрос в Fastkore/);
   assert.doesNotMatch(withoutScreen, /Контекст открытой папки пока недоступен/);
+
+  const home = parseFastkoreContext({ type: 'fastkore.context', version: 1, view: 'none', chat_key: 'home', entity_ids: [] });
+  assert.match(fastkorePrompt(home ?? undefined, undefined, true, 'reference'), /home.*главная страница с общими плитками/);
+  assert.doesNotMatch(withoutScreen, /главная страница с общими плитками/);
 
   const ctx = parseFastkoreContext({
     type: 'fastkore.context', version: 1, view: 'card',

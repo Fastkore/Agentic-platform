@@ -59,7 +59,7 @@ test('ERP file roles permit isolated outputs and revoke active writing independe
     const active = await send();
     await until(() => started);
     store.state.sso = { rolePermissions: [{ installationId: 'erp', roleId: 'role', mcp: true, cli: true, fileWrite: false, revision: 1 }] };
-    workspace.revokeFileWrites();
+    workspace.recheckRunningJobs();
     await until(() => !workspace.busy);
     assert.equal(aborted, true);
     assert.notEqual(active.status, 'complete');
